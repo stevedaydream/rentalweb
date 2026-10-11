@@ -308,8 +308,13 @@ const buildPage = (fragment: string, row: RoomRow): string => {
   const reading: any = elecBill ? readingsMap.value.get(elecBill.relatedUsageId!) : undefined
   if (reading && Number(reading.usage) > 0) {
     const avg = (Number(reading.cost) / Number(reading.usage)).toFixed(2)
+    const displayLog = String(reading.calcLog ?? '')
+      .replace(/改用保底: (\d+(?:\.\d+)?)度 x \$(\d+(?:\.\d+)?)/g,
+        (_, usage: string, rate: string) => `以每度 ${rate} 元計費: ${usage}度 x $${rate}`)
+      .replace(/第1月觸發保底/g, '第1月依基準值計費')
+      .replace(/保底/g, '基準值')
     const calcLog = reading.calcLog
-      ? `<div class="calc-log">${esc(reading.calcLog).replace(/\n/g, '<br>')}</div>`
+      ? `<div class="calc-log">${esc(displayLog).replace(/\n/g, '<br>')}</div>`
       : ''
     elecBlock = `
     <div class="sec-label">電費計算標準 Electricity Calculation</div>
