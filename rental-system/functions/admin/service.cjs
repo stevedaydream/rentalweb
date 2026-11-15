@@ -507,7 +507,7 @@ async function mutate(db, request) {
         ? { signedAt: FieldValue.serverTimestamp(), landlordSignedAt: FieldValue.serverTimestamp() }
         : {}),
       ...(kind === 'contracts' && action === 'edit'
-        ? { rentContinuityStart: FieldValue.delete() }
+        ? { rentContinuityStart: FieldValue.delete(), occupancyStart: FieldValue.delete(), previousRent: FieldValue.delete() }
         : {}),
       updatedAt: FieldValue.serverTimestamp(),
     })

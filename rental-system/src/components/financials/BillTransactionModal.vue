@@ -100,7 +100,7 @@
               <input id="bill-date" v-model="local.date" type="date" class="form-input text-sm" />
             </div>
             <div class="relative" ref="targetRef">
-              <label for="bill-target" class="block text-xs font-semibold text-text-secondary-light uppercase tracking-wide mb-2">對象 / 房號{{ local.propertyId ? '（選填）' : '' }}</label>
+              <label for="bill-target" class="block text-xs font-semibold text-text-secondary-light uppercase tracking-wide mb-2">對象 / 房號{{ local.propertyId || isTaipower ? '（選填）' : '' }}</label>
               <div class="relative">
                 <input
                   id="bill-target"
@@ -109,7 +109,7 @@
                   @input="showTargetDrop = true"
                   type="text"
                   class="form-input text-sm pr-8"
-                  :placeholder="local.propertyId ? '留空則記為建物名稱' : '搜尋租客或房號...'"
+                  :placeholder="isTaipower ? '留空則記為台灣電力公司' : local.propertyId ? '留空則記為建物名稱' : '搜尋租客或房號...'"
                   autocomplete="off"
                 />
                 <button v-if="local.target" @click="clearTarget"
@@ -216,8 +216,8 @@
             ></textarea>
           </div>
 
-          <!-- Status：新增時也看得到，已收的錢才不會被默默存成「待收款」 -->
-          <div v-if="!isReceiving">
+          <!-- Status：新增時也看得到，已收的錢才不會被默默存成「待收款」；支出記的是已付出的錢，不需要狀態 -->
+          <div v-if="!isReceiving && local.type === 'income'">
             <label class="block text-xs font-semibold text-text-secondary-light uppercase tracking-wide mb-2">狀態</label>
             <div class="flex gap-2">
               <button
@@ -289,6 +289,7 @@ const showTargetDrop = ref(false)
 
 // 開啟當下的對象字串：只要沒被改動就保留原有的租客綁定（編輯既有帳單時很重要）
 const openedTarget = ref('')
+const isTaipower = computed(() => local.value.type === 'expense' && local.value.category === '台電帳單')
 
 watch(() => props.show, (val) => {
   if (val) {
@@ -437,6 +438,7 @@ const currentCategories = computed(() =>
 const setType = (type: 'income' | 'expense') => {
   local.value.type = type
   if (type === 'income') local.value.propertyId = ''
+  local.value.status = type === 'expense' ? 'completed' : 'pending'
   // auto-select first category of new type
   const cats = type === 'income' ? incomeCategories : expenseCategories
   if (!cats.find(c => c.value === local.value.category)) {
@@ -466,6 +468,7 @@ const handleSave = () => {
     })
     return
   }
+  if (local.value.type === 'expense') local.value.status = 'completed'
   emit('update:modelValue', JSON.parse(JSON.stringify(local.value)))
   emit('save')
 }

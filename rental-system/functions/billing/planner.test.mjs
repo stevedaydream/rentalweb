@@ -31,9 +31,63 @@ test('502 同租金無縫續約在接續前後皆收完整月租，已有帳單�
   assert.equal(buildPlan(input).plans.length, 0)
 })
 
-test('漲租、租期間斷、關聯錯誤或無效待續約不延伸舊約計費', () => {
+test('502 續約後，跨越續約日的抄表電費開給同一租客', () => {
+  const input = renewalFixture()
+  input.month = '2026-11'
+  Object.assign(input.tenants[0], { leaseStart: '2026-10-24', leaseEnd: '2027-10-23' })
+  Object.assign(input.contracts[0], { startDate: '2026-10-24', endDate: '2027-10-23',
+    rentContinuityStart: '2025-10-24', previousEndDate: '2026-10-23', pendingRenewal: undefined })
+  input.readings = [{ id: 'reading-502', roomId: 'room-a', roomName: '502', periodStart: '2026-10-10',
+    periodEnd: '2026-11-12', usage: 120, cost: 600 }]
+  const bill = buildPlan(input).plans[0].bills.find(b => b.category === '電費')
+  assert.equal(bill.amount, 600)
+  assert.equal(bill.leaseStart, '2026-10-24')
+  // 漲租續約沒有租金接續起日，仍以 occupancyStart 認定持續入住
+  input.contracts[0].rentContinuityStart = undefined
+  assert.equal(buildPlan(input).plans.some(p => p.bills.some(b => b.category === '電費')), false)
+  input.contracts[0].occupancyStart = '2025-10-24'
+  assert.equal(buildPlan(input).plans[0].bills.some(b => b.category === '電費'), true)
+})
+
+test('調租續約落在本期中間，舊新租金按日拆段合併成一張', () => {
+  const input = renewalFixture()
+  input.contracts[0].pendingRenewal.rent = 6000
+  // 續約生效前出帳
+  const before = buildPlan(input).plans[0].bills[0]
+  assert.equal(before.amount, 5877) // 5500÷31×12 ＋ 6000÷31×8 ＋ 6000÷30×11
+  assert.match(before.description, /2026-10-12～2026-10-23 以 5500 計＋2026-10-24～2026-11-11 以 6000 計/)
+  assert.deepEqual(before.prorated.rentChange, { boundary: '2026-10-24', oldRent: 5500, newRent: 6000 })
+  // 續約生效後：同一期不重複開，下期收新租金整月
+  Object.assign(input.tenants[0], { leaseStart: '2026-10-24', leaseEnd: '2027-10-23', rent: 6000 })
+  Object.assign(input.contracts[0], { startDate: '2026-10-24', endDate: '2027-10-23', rent: 6000,
+    previousEndDate: '2026-10-23', previousRent: 5500, pendingRenewal: undefined })
+  input.bills = [before]
+  assert.equal(buildPlan(input).plans.length, 0)
+  input.month = '2026-11'
+  assert.equal(buildPlan(input).plans[0].bills[0].amount, 6000)
+  // 生效後才出該期：同樣拆段合併
+  input.month = '2026-10'
+  input.bills = []
+  assert.equal(buildPlan(input).plans[0].bills[0].amount, 5877)
+  // 舊資料缺少續約前租金：只收新租金段並提醒人工補開
+  delete input.contracts[0].previousRent
+  const plan = buildPlan(input)
+  assert.equal(plan.plans[0].bills[0].amount, 3748)
+  assert.match(plan.warnings.join(), /未記錄續約前租金.*2026-10-12～2026-10-23 請人工補開/)
+})
+
+test('已排定無縫續約時，抄表迄日超過現約到期日仍開電費', () => {
+  const input = renewalFixture()
+  input.readings = [{ id: 'reading-cross', roomId: 'room-a', roomName: '502', periodStart: '2026-09-15',
+    periodEnd: '2026-10-31', usage: 100, cost: 500 }]
+  const plan = buildPlan(input)
+  assert.equal(plan.plans[0].bills.some(b => b.category === '電費'), true)
+  input.contracts[0].pendingRenewal.startDate = '2026-11-01'
+  assert.equal(buildPlan(input).plans.some(p => p.bills.some(b => b.category === '電費')), false)
+})
+
+test('租期間斷、關聯錯誤或無效待續約不延伸舊約計費', () => {
   const cases = [
-    c => { c.pendingRenewal.rent = 6000 },
     c => { c.pendingRenewal.startDate = '2026-10-25' },
     c => { c.pendingRenewal.endDate = '2027-02-30' },
     c => { c.tenantDocId = 'another-tenant' },

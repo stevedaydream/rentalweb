@@ -62,7 +62,8 @@ async function promoteRenewal(db, FieldValue, contractId, { auth, today = todayI
     const updatedAt = FieldValue.serverTimestamp();
     tx.update(ref, { startDate: pr.startDate, endDate: pr.endDate, rent: pr.rent,
       rentContinuityStart: continuesMonthlyRent(c, tenant) ? continuityStart(c) : FieldValue.delete(),
-      roomId: room.id, previousEndDate: c.endDate, pendingRenewal: FieldValue.delete(), updatedAt });
+      occupancyStart: validDate(c.occupancyStart) && c.occupancyStart <= c.startDate ? c.occupancyStart : continuityStart(c),
+      roomId: room.id, previousEndDate: c.endDate, previousRent: c.rent, pendingRenewal: FieldValue.delete(), updatedAt });
     tx.update(tenantRef, { leaseStart: pr.startDate, leaseEnd: pr.endDate, rent: pr.rent, roomId: room.id, updatedAt });
     tx.update(room.ref, { leaseEnd: pr.endDate, tenantName: tenant.name || c.tenantName || '', updatedAt });
     return { promoted: true, startDate: pr.startDate, endDate: pr.endDate, rent: pr.rent };

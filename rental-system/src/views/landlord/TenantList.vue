@@ -990,6 +990,28 @@
                 <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">savings</span>
                 預收餘額 NT$ {{ (drawerTenant?.credit || 0).toLocaleString() }}，下次生成帳單時自動沖抵
               </div>
+              <details v-if="creditLogRows.length" class="rounded-xl border border-gray-100 dark:border-gray-800 text-sm">
+                <summary class="cursor-pointer px-4 py-3 font-medium text-text-primary-light dark:text-text-primary-dark">
+                  預收餘額明細（{{ creditLogRows.length }} 筆）
+                </summary>
+                <ul class="divide-y divide-gray-100 dark:divide-gray-800 border-t border-gray-100 dark:border-gray-800">
+                  <li v-for="(row, i) in creditLogRows" :key="i" class="flex items-start justify-between gap-3 px-4 py-2.5">
+                    <div class="min-w-0">
+                      <p class="text-text-primary-light dark:text-text-primary-dark">
+                        {{ row.date }}
+                        <span class="ml-1 text-xs" :class="row.amount < 0 ? 'text-blue-600 dark:text-blue-300' : 'text-green-600 dark:text-green-400'">
+                          {{ row.amount < 0 ? '扣除' : '存入' }}
+                        </span>
+                      </p>
+                      <p v-if="row.note" class="text-xs text-text-secondary-light break-words">{{ row.note }}</p>
+                    </div>
+                    <span class="shrink-0 font-bold tabular-nums"
+                      :class="row.amount < 0 ? 'text-blue-600 dark:text-blue-300' : 'text-green-600 dark:text-green-400'">
+                      {{ row.amount < 0 ? '−' : '+' }}{{ Math.abs(row.amount).toLocaleString() }}
+                    </span>
+                  </li>
+                </ul>
+              </details>
               <div v-if="drawerBillsLoading" class="py-12 text-center text-text-secondary-light">
                 <span class="material-symbols-outlined animate-spin text-3xl mb-2">sync</span>
                 <p class="text-sm">載入帳單中...</p>
@@ -1240,7 +1262,7 @@ import {
 import RentSubsidyFields from '../../components/tenants/RentSubsidyFields.vue';
 import RebillRentModal, { type RebillRow } from '../../components/tenants/RebillRentModal.vue';
 import {
-  collectedOf, isPartial, outstandingOf, paymentUpdate, paymentEntry, planRebills, type RebillItem,
+  collectedOf, isPartial, outstandingOf, paymentUpdate, paymentEntry, planRebills, type RebillItem, type PaymentEntry,
 } from '../../utils/financials/payments';
 import { addMonths, isMonthCovered } from '../../utils/meter/billing';
 import type { RentSubsidy } from '../../types/index';
@@ -1293,6 +1315,8 @@ interface Tenant {
   isTest?: boolean;
   /** 預收餘額（溢繳），下次生成帳單時自動沖抵 */
   credit?: number;
+  /** 預收餘額異動：正數存入、負數沖抵 */
+  creditLog?: PaymentEntry[];
   createdAt?: any;
 }
 
@@ -2116,6 +2140,11 @@ const openNewTenantModal = () => {
 // --- Drawer State ---
 const showDrawer = ref(false);
 const drawerTenant = ref<Tenant | null>(null);
+// 新到舊；舊資料可能沒有明細
+const creditLogRows = computed(() => [...(drawerTenant.value?.creditLog ?? [])]
+  .filter(r => Number.isFinite(Number(r?.amount)) && Number(r.amount) !== 0)
+  .map(r => ({ ...r, amount: Number(r.amount) }))
+  .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.at || '').localeCompare(a.at || '')));
 // drawerTenant 是開啟抽屜當下的淺複本，不會隨 onSnapshot 更新。
 // 例如「解除房間綁定」後 Firestore 的 room 已清空、列表也更新了，抽屜內卻
 // 仍是舊房號，導致「刪除租客」被 `!!drawerTenant?.room` 擋住，必須關閉再開。

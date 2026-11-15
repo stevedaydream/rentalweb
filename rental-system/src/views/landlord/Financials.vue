@@ -449,6 +449,12 @@
                     <span v-else-if="item.type === 'income'" class="text-[11px] text-green-600 font-bold">已收 ✓</span>
                     <span v-else class="text-[11px] text-ink-300">支出</span>
                   </span>
+                  <button v-if="item.type === 'income' && item.payments?.length" @click="openHistory(item)"
+                    class="shrink-0 inline-flex items-center gap-0.5 px-2 py-1 rounded text-[11px] font-medium text-ink-500 hover:bg-surface-light dark:text-ink-300 dark:hover:bg-surface-dark transition-colors"
+                    :aria-label="`${item.category} 收款明細`">
+                    <span class="material-symbols-outlined text-[14px]" aria-hidden="true">receipt_long</span>
+                    {{ item.payments.some(p => p.source === 'credit') ? '明細・含預收' : '明細' }}
+                  </button>
                 </div>
               </div>
             </div>
@@ -485,7 +491,7 @@
                 </td>
                 <td class="px-6 py-4 text-center">
                   <!-- 待收：顯示快速收款按鈕 -->
-                  <template v-if="item.status === 'pending' || item.status === 'overdue'">
+                  <template v-if="item.type === 'income' && (item.status === 'pending' || item.status === 'overdue')">
                     <div class="flex flex-col items-center gap-1">
                       <span v-if="isPartial(item)" class="text-[11px] font-medium text-orange-600">
                         已收 {{ collectedOf(item).toLocaleString() }}・剩 {{ outstandingOf(item).toLocaleString() }}
@@ -522,9 +528,13 @@
                   <template v-else>
                     <div class="inline-flex items-center gap-1.5 flex-wrap justify-center">
                       <span class="inline-flex items-center gap-1 text-xs font-medium px-2 py-1 rounded-full"
-                        :class="statusStyles[item.status] || 'text-green-600 bg-green-50'">
-                        <span class="material-symbols-outlined text-[14px]">{{ statusIcons[item.status] || 'check_circle' }}</span>
-                        {{ statusLabels[item.status] || '已結清' }}
+                        :class="item.type === 'expense' ? statusStyles.completed : statusStyles[item.status] || 'text-green-600 bg-green-50'">
+                        <span class="material-symbols-outlined text-[14px]">{{ item.type === 'expense' ? 'check_circle' : statusIcons[item.status] || 'check_circle' }}</span>
+                        {{ item.type === 'expense' ? '已付' : statusLabels[item.status] || '已結清' }}
+                      </span>
+                      <span v-if="item.type === 'income' && item.payments?.some(p => p.source === 'credit')"
+                        class="inline-flex items-center gap-0.5 text-xs px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300 font-medium">
+                        <span class="material-symbols-outlined text-[13px]" aria-hidden="true">savings</span>含預收沖抵
                       </span>
                       <span v-if="item.status === 'completed' && billLateDays(item) > 0"
                         class="inline-flex items-center gap-0.5 text-xs px-1.5 py-0.5 rounded bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-300 font-medium">
@@ -541,7 +551,7 @@
                     <span class="material-symbols-outlined text-[20px]" aria-hidden="true">more_vert</span>
                   </button>
                   <div v-if="activeMenuId === item.id"
-                    class="absolute right-8 top-8 w-36 bg-white dark:bg-ink-800 rounded-xl shadow-xl border border-ink-100 dark:border-ink-700 z-50 overflow-hidden text-left animation-fade-in"
+                    class="absolute right-8 top-8 w-44 bg-white dark:bg-ink-800 rounded-xl shadow-xl border border-ink-100 dark:border-ink-700 z-50 overflow-hidden text-left animation-fade-in"
                     @click.stop>
                     <button @click="handleEdit(item)" aria-label="編輯" class="w-full px-4 py-2 text-sm hover:bg-surface-light dark:hover:bg-surface-dark text-ink-600 dark:text-ink-200 flex items-center gap-2">
                       <span class="material-symbols-outlined text-[18px]" aria-hidden="true">edit</span>編輯
@@ -549,8 +559,8 @@
                     <button v-if="canDefer(item)" @click="openDefer(item)" aria-label="延後收款" class="w-full px-4 py-2 text-sm hover:bg-surface-light dark:hover:bg-surface-dark text-blue-600 dark:text-blue-300 flex items-center gap-2">
                       <span class="material-symbols-outlined text-[18px]" aria-hidden="true">event_upcoming</span>延後收款
                     </button>
-                    <button @click="openHistory(item)" aria-label="修改紀錄" class="w-full px-4 py-2 text-sm hover:bg-surface-light dark:hover:bg-surface-dark text-ink-600 dark:text-ink-200 flex items-center gap-2">
-                      <span class="material-symbols-outlined text-[18px]" aria-hidden="true">history</span>修改紀錄
+                    <button @click="openHistory(item)" :aria-label="item.type === 'income' ? '收款與修改紀錄' : '修改紀錄'" class="w-full px-4 py-2 text-sm hover:bg-surface-light dark:hover:bg-surface-dark text-ink-600 dark:text-ink-200 flex items-center gap-2">
+                      <span class="material-symbols-outlined text-[18px]" aria-hidden="true">history</span>{{ item.type === 'income' ? '收款與修改紀錄' : '修改紀錄' }}
                     </button>
                     <div class="border-t border-ink-100 dark:border-ink-700 my-1"></div>
                     <button @click="handleDelete(item.id)" aria-label="刪除" class="w-full px-4 py-2 text-sm hover:bg-red-50 dark:hover:bg-red-900/20 text-red-600 flex items-center gap-2">
@@ -587,7 +597,7 @@
     <PropertyCostsModal v-model:show="showPropertyCostsModal" :properties="propertiesList" />
     <WaterBillModal v-model:show="showWaterModal" :properties="propertiesList" :rooms="roomsList"
       :template-fee-water="templateFeeWater" />
-    <BillHistoryModal v-model:show="showHistoryModal" :history="selectedHistory" />
+    <BillHistoryModal v-model:show="showHistoryModal" :history="selectedHistory" :payments="selectedPayments" />
     <DeferPaymentModal :bill="deferTarget" :busy="deferring" @close="deferTarget = null" @confirm="confirmDefer" />
 
     <!-- 出帳前取得伺服端完整預覽 -->
@@ -802,7 +812,7 @@ import { isDeferred, canDefer, deferUpdate } from '../../utils/financials/deferr
 import { previewBills, commitBills, type BillingPreview, type BillingBatch, type GeneratedBillItem } from '../../services/billingGenerationService'
 import { billingBatches } from '../../utils/financials/billingBatches'
 import {
-  collectedOf, outstandingOf, isPartial, allocatePayment, paymentUpdate, paymentEntry,
+  collectedOf, outstandingOf, isPartial, allocatePayment, paymentUpdate, paymentEntry, type PaymentEntry,
 } from '../../utils/financials/payments'
 import {
   buildTenantGroups, uncollectedIncome, isCollected, OTHER_GROUP,
@@ -855,6 +865,8 @@ interface Transaction {
   createdAt?: any
   /** 部分付款的已收金額 */
   paidAmount?: number
+  /** 逐筆收款／預收沖抵紀錄 */
+  payments?: PaymentEntry[]
   /** 租金單涵蓋的起訖月 */
   coverFrom?: string
   coverTo?: string
@@ -1011,7 +1023,7 @@ const initDataListeners = (uid: string) => {
       transactions.value = snap.docs.map(d => {
         const data = d.data()
         // 自動標記逾期：待收且已超過截止日
-        if (data.status === 'pending' && data.dueDate && data.dueDate < today!) {
+        if (data.type === 'income' && data.status === 'pending' && data.dueDate && data.dueDate < today!) {
           overdueUpdates.push(updateDoc(doc(db, 'bills', d.id), { status: 'overdue', updatedAt: serverTimestamp() }))
           return { id: d.id, ...data, status: 'overdue' } as Transaction
         }
@@ -1545,6 +1557,8 @@ const saveTransaction = async () => {
   // 建物支出可不填對象，以建物名稱代替
   const propertyName = form.value.propertyId ? propertiesList.value.find(p => p.id === form.value.propertyId)?.name : ''
   if (!form.value.target?.trim() && propertyName) form.value.target = propertyName
+  // 台電帳單記在總表，不屬於任何租客
+  if (!form.value.target?.trim() && form.value.type === 'expense' && form.value.category === TAIPOWER_CATEGORY) form.value.target = '台灣電力公司'
   if (!form.value.target || !form.value.date) { toast.warning('請填寫完整資訊'); return }
   try {
     const payload = { ...form.value, landlordId: authStore.effectiveUid, updatedAt: serverTimestamp() }
@@ -1651,7 +1665,13 @@ const handleEdit = (item: Transaction) => {
   closeDropdown(); isEditing.value = true; editingId.value = item.id
   form.value = { ...item } as TransactionForm; showModal.value = true
 }
-const openHistory = (item: Transaction) => { closeDropdown(); selectedHistory.value = item.history || []; showHistoryModal.value = true }
+const selectedPayments = ref<PaymentEntry[] | null>(null)
+const openHistory = (item: Transaction) => {
+  closeDropdown()
+  selectedHistory.value = item.history || []
+  selectedPayments.value = item.type === 'income' ? item.payments || [] : null
+  showHistoryModal.value = true
+}
 const openTaipowerModal = (groupId?: string) => {
   taipowerForm.value.month = currentMonth.value
   taipowerForm.value.groupId =

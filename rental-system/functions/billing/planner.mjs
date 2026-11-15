@@ -5,7 +5,7 @@ import {
   overlapsCoverage, publicMeterShare, rentPeriodDates, proratedRent,
 } from './rules.mjs'
 import { normalizeWaterSettings, effectiveWaterMode, fixedWaterCharge, fixedWaterDescription } from './water.mjs'
-import { effectiveRentLease } from './continuity.mjs'
+import { effectiveRentLease, occupancyLease, rentChangeRenewal } from './continuity.mjs'
 
 export const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const money = value => Number.isSafeInteger(Math.round(Number(value))) && Number(value) >= 0 ? Math.round(Number(value)) : null
@@ -138,7 +138,27 @@ export function buildPlan(input) {
         skipped.push(`${label}：租約於 ${tenant.leaseEnd} 結束，早於本期計費起日 ${from}，未出租金`)
         continue
       }
-      if (from !== period.from || to !== period.to) {
+      // 調租續約落在本期中間：舊租金算到換約前一日、新租金從換約日起，合併成同一張租金單
+      const split = rentChangeRenewal(tenant, contracts, landlordId)
+      const splitHere = split && period.from < split.boundary && split.boundary <= period.to
+      const dayBefore = date => new Date(Date.parse(date) - 86400000).toISOString().slice(0, 10)
+      if (splitHere && split.missingPreviousRent) {
+        warnings.push(`${label}：${split.boundary} 調租續約，系統未記錄續約前租金，本期僅收 ${split.boundary} 起的新租金，${period.from}～${dayBefore(split.boundary)} 請人工補開`)
+      }
+      if (splitHere && !split.missingPreviousRent) {
+        const oldFrom = split.oldStart ? from : period.from
+        const newTo = split.newEnd < period.to ? split.newEnd : period.to
+        const parts = [proratedRent(split.oldRent, oldFrom, dayBefore(split.boundary)), proratedRent(split.newRent, split.boundary, newTo)]
+        const segments = parts.flatMap(p => p.segments.map(g => ({ ...g, monthlyRent: p.monthlyRent })))
+        prorated = {
+          from: oldFrom, to: newTo, days: parts[0].days + parts[1].days, monthlyRent: split.newRent, segments,
+          amount: Math.round(segments.reduce((sum, g) => sum + g.monthlyRent * g.days / g.daysInMonth, 0)),
+          rentChange: { boundary: split.boundary, oldRent: split.oldRent, newRent: split.newRent },
+          note: parts.map(p => `${p.from}～${p.to} 以 ${p.monthlyRent} 計`).join('＋'),
+        }
+        const formula = segments.map(g => `${g.monthlyRent}÷${g.daysInMonth}×${g.days}`).join('＋')
+        warnings.push(`${label}：${split.boundary} 調租續約，本期租金按日拆段 ${prorated.note}（${formula}）NT$${prorated.amount}，請確認`)
+      } else if (from !== period.from || to !== period.to) {
         prorated = proratedRent(amount, from, to)
         const formula = prorated.segments.map(g => `${amount}÷${g.daysInMonth}×${g.days}`).join('＋')
         const why = [from !== period.from && `${from} 起租`, to !== period.to && `${to} 租約結束`].filter(Boolean).join('、')
@@ -151,7 +171,7 @@ export function buildPlan(input) {
       warnings.push(`${label}：首月或末月不足整月，本次按整月計收，請確認`)
     }
     add(tenant, '租金收入', prorated
-      ? `${getBillingDescription(tenant, month)}（按日計 ${prorated.from}～${prorated.to} 共 ${prorated.days} 日）`
+      ? `${getBillingDescription(tenant, month)}（${prorated.note || `按日計 ${prorated.from}～${prorated.to}`} 共 ${prorated.days} 日）`
       : getBillingDescription(tenant, month),
     prorated ? prorated.amount : amount,
     ['rent', tenant.id, month], { coverFrom: cover.from, coverTo: cover.to, ...(prorated ? { prorated } : {}) })
@@ -193,11 +213,14 @@ export function buildPlan(input) {
   })
   const occupant = (room, reading) => {
     const matches = tenants.filter(t => roomByTenant.get(t.id)?.id === room.id)
+      .map(t => occupancyLease(t, contracts, landlordId))
     const uncertain = matches.some(t => !validDate(t.leaseStart) || !validDate(t.leaseEnd) || t.leaseStart > t.leaseEnd)
     const active = matches.filter(t => validDate(t.leaseStart) && validDate(t.leaseEnd)
       && t.leaseStart <= reading.periodEnd && t.leaseEnd >= reading.periodStart)
     if (!uncertain && active.length === 1
-      && active[0].leaseStart <= reading.periodStart && active[0].leaseEnd >= reading.periodEnd) return active[0]
+      && active[0].leaseStart <= reading.periodStart && active[0].leaseEnd >= reading.periodEnd) {
+      return tenants.find(t => t.id === active[0].id)
+    }
     if (uncertain || active.length > 0) {
       warnings.push(`${room.name} ${reading.periodStart}～${reading.periodEnd}：租期不完整或跨租客／空房期間，請分段抄表或人工確認，未出電費`)
       return 'unresolved'
