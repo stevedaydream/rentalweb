@@ -100,7 +100,7 @@
               <input id="bill-date" v-model="local.date" type="date" class="form-input text-sm" />
             </div>
             <div class="relative" ref="targetRef">
-              <label for="bill-target" class="block text-xs font-semibold text-text-secondary-light uppercase tracking-wide mb-2">對象 / 房號{{ local.propertyId || isTaipower ? '（選填）' : '' }}</label>
+              <label for="bill-target" class="block text-xs font-semibold text-text-secondary-light uppercase tracking-wide mb-2">對象 / 房號{{ local.propertyId || defaultTarget ? '（選填）' : '' }}</label>
               <div class="relative">
                 <input
                   id="bill-target"
@@ -109,7 +109,7 @@
                   @input="showTargetDrop = true"
                   type="text"
                   class="form-input text-sm pr-8"
-                  :placeholder="isTaipower ? '留空則記為台灣電力公司' : local.propertyId ? '留空則記為建物名稱' : '搜尋租客或房號...'"
+                  :placeholder="local.propertyId ? '留空則記為建物名稱' : defaultTarget ? `留空則記為${defaultTarget}` : '搜尋租客或房號...'"
                   autocomplete="off"
                 />
                 <button v-if="local.target" @click="clearTarget"
@@ -289,7 +289,20 @@ const showTargetDrop = ref(false)
 
 // 開啟當下的對象字串：只要沒被改動就保留原有的租客綁定（編輯既有帳單時很重要）
 const openedTarget = ref('')
-const isTaipower = computed(() => local.value.type === 'expense' && local.value.category === '台電帳單')
+// 不屬於租客的支出預填付款對象；只覆蓋空白或其他類別的預填值，不動使用者自己輸入的對象
+const DEFAULT_TARGETS: Record<string, string> = {
+  台電帳單: '台灣電力公司',
+  台水帳單: '台灣自來水公司',
+  房屋稅: '稅務局',
+  地價稅: '稅務局',
+  火災險: '保險公司',
+}
+const defaultTarget = computed(() => local.value.type === 'expense' ? DEFAULT_TARGETS[local.value.category] ?? '' : '')
+watch(defaultTarget, (next) => {
+  const cur = targetSearch.value.trim()
+  if (cur && !Object.values(DEFAULT_TARGETS).includes(cur)) return
+  if (cur !== next) targetSearch.value = next
+})
 
 watch(() => props.show, (val) => {
   if (val) {
@@ -469,6 +482,7 @@ const handleSave = () => {
     return
   }
   if (local.value.type === 'expense') local.value.status = 'completed'
+  if (!local.value.target?.trim() && !local.value.propertyId && defaultTarget.value) local.value.target = defaultTarget.value
   emit('update:modelValue', JSON.parse(JSON.stringify(local.value)))
   emit('save')
 }

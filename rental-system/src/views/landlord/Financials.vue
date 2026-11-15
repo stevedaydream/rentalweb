@@ -1557,8 +1557,6 @@ const saveTransaction = async () => {
   // 建物支出可不填對象，以建物名稱代替
   const propertyName = form.value.propertyId ? propertiesList.value.find(p => p.id === form.value.propertyId)?.name : ''
   if (!form.value.target?.trim() && propertyName) form.value.target = propertyName
-  // 台電帳單記在總表，不屬於任何租客
-  if (!form.value.target?.trim() && form.value.type === 'expense' && form.value.category === TAIPOWER_CATEGORY) form.value.target = '台灣電力公司'
   if (!form.value.target || !form.value.date) { toast.warning('請填寫完整資訊'); return }
   try {
     const payload = { ...form.value, landlordId: authStore.effectiveUid, updatedAt: serverTimestamp() }
