@@ -14,7 +14,7 @@
     <Transition name="picker">
       <div
         v-if="open"
-        class="absolute right-0 top-full mt-2 z-50 bg-white dark:bg-ink-800 rounded-2xl shadow-xl border border-ink-100 dark:border-ink-700 p-4 w-72"
+        class="absolute left-0 md:left-auto md:right-0 top-full mt-2 z-50 bg-white dark:bg-ink-800 rounded-2xl shadow-xl border border-ink-100 dark:border-ink-700 p-4 w-72"
       >
         <!-- Year navigation -->
         <div class="flex items-center justify-between mb-4">

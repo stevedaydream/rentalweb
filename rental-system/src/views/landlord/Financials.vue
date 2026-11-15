@@ -4,36 +4,25 @@
     <!-- Header -->
     <div class="service-page__header flex flex-col md:flex-row md:items-center justify-between gap-4">
       <ServicePageHeading title="帳務管理" description="掌握待收款項，查看明細並完成收款作業。" role="landlord" :links="[{ label: '租客資料', to: '/landlord/tenants' }]" />
-      <div v-if="activeTab !== 'annual'" class="flex gap-2 flex-wrap items-center">
+      <!-- 手機：月份＋更多一列、兩個主要動作等寬一列；桌機併成一列，更多放最後 -->
+      <div v-if="activeTab !== 'annual'" class="flex flex-col gap-2 md:flex-row md:items-center">
+        <div class="flex items-center justify-between gap-2 md:contents">
         <MonthPicker v-model="currentMonth" />
-        <div v-if="activeTab === 'collect'" class="flex items-center gap-1">
-          <button @click="prepareGenerateBills" :disabled="loading || preparingBills || generatingBills"
-            class="px-3 py-2 bg-ink-700 text-white rounded-lg text-sm font-medium flex items-center gap-1 hover:bg-ink-800 disabled:opacity-50 transition-colors">
-            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">magic_button</span>
-            一鍵生成帳單
-            <span v-if="generateLogs.length > 0"
-              class="ml-1 bg-white/20 text-white text-[11px] font-bold px-1.5 py-0.5 rounded-full leading-none"
-              :title="`本月已生成 ${generateLogs.length} 次`"
-            >{{ generateLogs.length }}</span>
-          </button>
-          <button
-            v-if="generateLogs.length > 0"
-            @click="showLogsModal = true"
-            aria-label="查看本月生成紀錄"
-            class="p-2 rounded-lg border border-ink-200 dark:border-ink-700 bg-white dark:bg-ink-800 text-ink-500 hover:text-gold-600 hover:border-gold-400 transition-colors"
-            title="查看本月生成紀錄"
-          >
-            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">history</span>
-          </button>
-        </div>
         <!-- 更多操作下拉 -->
-        <div class="relative">
+        <div class="relative md:order-last">
           <button @click.stop="showMoreMenu = !showMoreMenu"
             class="px-3 py-2 border border-ink-100 dark:border-ink-700 bg-white dark:bg-ink-800 rounded-lg text-sm font-medium flex items-center gap-1 hover:bg-surface-light dark:hover:bg-surface-dark transition-colors">
             <span class="material-symbols-outlined text-[18px]">more_horiz</span>更多
           </button>
           <div v-if="showMoreMenu"
-            class="absolute right-0 top-10 w-44 bg-white dark:bg-ink-800 rounded-xl shadow-xl border border-ink-100 dark:border-ink-700 z-50 overflow-hidden">
+            class="absolute right-0 top-10 w-48 bg-white dark:bg-ink-800 rounded-xl shadow-xl border border-ink-100 dark:border-ink-700 z-50 overflow-hidden">
+            <template v-if="activeTab === 'collect' && generateLogs.length > 0">
+              <button @click="showLogsModal = true; showMoreMenu = false"
+                class="w-full flex items-center gap-2 px-4 py-3 text-sm hover:bg-surface-light dark:hover:bg-surface-dark transition-colors text-ink-600 dark:text-ink-200">
+                <span class="material-symbols-outlined text-[18px] text-ink-400" aria-hidden="true">history</span>本月生成紀錄（{{ generateLogs.length }}）
+              </button>
+              <div class="border-t border-ink-100 dark:border-ink-700"></div>
+            </template>
             <button @click="sendLineNotifications(); showMoreMenu = false" :disabled="sendingLine || loading"
               class="w-full flex items-center gap-2 px-4 py-3 text-sm hover:bg-surface-light dark:hover:bg-surface-dark disabled:opacity-50 transition-colors text-[#06C755]">
               <span v-if="sendingLine" class="material-symbols-outlined text-[16px] animate-spin">sync</span>
@@ -61,10 +50,22 @@
             </button>
           </div>
         </div>
-        <button v-if="activeTab === 'collect'" @click="openModal()"
-          class="px-3 py-2 bg-gold-500 text-white rounded-lg text-sm font-medium flex items-center gap-1 hover:bg-gold-600 transition-colors">
-          <span class="material-symbols-outlined text-[18px]">add_circle</span>記一筆
-        </button>
+        </div>
+        <div v-if="activeTab === 'collect'" class="grid grid-cols-2 gap-2 md:flex">
+          <button @click="prepareGenerateBills" :disabled="loading || preparingBills || generatingBills"
+            class="px-3 py-2 bg-ink-700 text-white rounded-lg text-sm font-medium flex items-center justify-center gap-1 whitespace-nowrap hover:bg-ink-800 disabled:opacity-50 transition-colors">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">magic_button</span>
+            一鍵生成帳單
+            <span v-if="generateLogs.length > 0"
+              class="ml-1 bg-white/20 text-white text-[11px] font-bold px-1.5 py-0.5 rounded-full leading-none"
+              :title="`本月已生成 ${generateLogs.length} 次，紀錄在「更多」`"
+            >{{ generateLogs.length }}</span>
+          </button>
+          <button @click="openModal()"
+            class="px-3 py-2 bg-gold-500 text-white rounded-lg text-sm font-medium flex items-center justify-center gap-1 whitespace-nowrap hover:bg-gold-600 transition-colors">
+            <span class="material-symbols-outlined text-[18px]">add_circle</span>記一筆
+          </button>
+        </div>
       </div>
     </div>
 
