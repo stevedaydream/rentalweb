@@ -35,3 +35,18 @@ Additive schema and indexes; feature flags default off; dry-run/backfill with re
 | `smarttag_events` | 房東與租客的 SmartTag 異動稽核。記錄行為、標的、時間與租戶邊界。 |
 
 SmartTag 原始集合沿用 Firestore 預設拒絕規則。公開及租客內容為 callable 白名單投影，輸入僅作為文字顯示。房東確認發布時需檢查公開欄位內容。保養、庫存、配置圖與點交映射仍為後續模型。
+
+
+## 第二批實體資料及交易
+
+| 路徑 | 邊界 |
+|---|---|
+| `smarttag_layouts/{roomId}/versions` | 部署時新增配置模型、不可覆寫的版本歷程及樂觀版本檢查。租客權限每次讀取重算。 |
+| `inspections.smartTagSnapshot` | 僅房東的草稿 callable 可建立快照。簽署後只允許既有照片清理時間戳欄位更新。舊資料缺少欄位時繼續沿用原流程。 |
+| `smarttag_locations`、`smarttag_stock`、`smarttag_stock_movements`、`smarttag_stock_reversals` | 儲位與品項屬於房間及建物。由交易保存整數結存與不可覆寫的異動。每筆原交易只能被沖回一次。 |
+| `smarttag_maintenance`、`smarttag_maintenance_repairs`、`bills.smartTagMaintenanceId` | 保養與帳務支出在同一交易，關聯報修而有既有支出時比對金額及歸屬後沿用。獨立報修歸戶憑據可防止支出刪除後重複入帳。 |
+| `smarttag_auxiliary`、`smarttag_meter_keys`、`smarttag_meter_latest` | 電表與公共區域標的；電表金鑰只存雜湊，讀值只保存最新樣本，不直接出帳。 |
+| `smarttag_studio_sessions`、`smarttag_studio_active` | 15 分鐘雜湊憑據與房東目前生效連線。過期、替換或撤銷立即由 API 拒絕。TTL 清理過期資料。 |
+| `smarttag_rate_config`、`smarttag_rate_limits`、`smarttag_plans` | 伺服端共享節流與試點方案，在缺少配置時保留現有預設。無需回填。 |
+
+回滾時先停用 SmartTag 旗標，再關閉裝置連線。簽署點交與現有帳務資料保留。共享計數和 Studio 過期憑據由 TTL 回收。

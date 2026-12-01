@@ -1,5 +1,6 @@
 // src/firebase/config.ts
 import { initializeApp } from 'firebase/app';
+import { initializeAppCheck, ReCaptchaEnterpriseProvider } from 'firebase/app-check';
 import { getAuth, connectAuthEmulator } from 'firebase/auth';
 import { getFirestore, connectFirestoreEmulator } from 'firebase/firestore';
 import { getStorage, connectStorageEmulator } from 'firebase/storage';
@@ -16,6 +17,11 @@ const firebaseConfig = {
 };
 
 const app = initializeApp(firebaseConfig);
+
+const siteKey = import.meta.env.VITE_FIREBASE_APPCHECK_SITE_KEY;
+if (import.meta.env.PROD && siteKey) {
+  initializeAppCheck(app, { provider: new ReCaptchaEnterpriseProvider(siteKey), isTokenAutoRefreshEnabled: true });
+}
 
 const auth = getAuth(app);
 const db = getFirestore(app);

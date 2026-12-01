@@ -121,6 +121,10 @@
             退回草稿
           </button>
         </div>
+        <InspectionSnapshot v-if="inspection && !error && !loading"
+          :inspection-id="inspection.id" :room-id="inspection.roomId" :entries="items"
+          :editable="inspection.status === 'draft'" :snapshot="inspection.smartTagSnapshot"
+          :before-save="saveSnapshotItems" @saved="applySnapshot" />
       </div>
     </main>
 
@@ -202,6 +206,8 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useToastStore } from '../../stores/toast'
+import InspectionSnapshot from '../../components/smarttag/InspectionSnapshot.vue'
+import type { InspectionAssetSnapshot } from '../../services/smartTagLayout'
 import DraftStep from '../../components/inspection/DraftStep.vue'
 import TenantConfirmStep from '../../components/inspection/TenantConfirmStep.vue'
 import HandBackModal from '../../components/inspection/HandBackModal.vue'
@@ -240,6 +246,13 @@ const error = ref('')
 const inspection = ref<Inspection | null>(null)
 const items = ref<InspectionEntry[]>([])
 const sourceLabel = ref('')
+function saveSnapshotItems() {
+  if (inspection.value?.status === 'draft') return saveItems(inspection.value.id, items.value)
+  return Promise.reject(new Error('只可修改點交草稿'))
+}
+function applySnapshot(snapshot: InspectionAssetSnapshot) {
+  if (inspection.value) inspection.value = { ...inspection.value, smartTagSnapshot: snapshot }
+}
 
 const handBackOpen = ref(false)
 const compressingKey = ref('')

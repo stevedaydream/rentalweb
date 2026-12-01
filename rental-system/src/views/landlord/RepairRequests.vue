@@ -173,6 +173,7 @@
               </div>
               <div v-if="form.status === 'completed'">
                 <label class="block text-sm font-medium mb-1">維修費用 (自動記帳)</label>
+                <p v-if="form.assetId" class="mb-2 text-sm">設備報修費用請從數位門牌的保養紀錄歸戶。報修單識別碼 {{ form.id }}</p>
                 <input v-model.number="form.cost" type="number" class="form-input" placeholder="0">
               </div>
             </div>
@@ -260,6 +261,7 @@ interface RepairTicket {
   cost?: number;
   note?: string;
   landlordId?: string;
+  assetId?: string;
   // UI 輔助欄位
   isNotify?: boolean;
   notifyScope?: 'room' | 'all';
@@ -381,7 +383,7 @@ const saveTicket = async () => {
     }
 
     // D. 自動化記帳：若已完成且有費用，寫入 bills 集合
-    if (form.value.status === 'completed' && form.value.cost && form.value.cost > 0) {
+    if (!form.value.assetId && form.value.status === 'completed' && form.value.cost && form.value.cost > 0) {
       // 檢查是否已存在關聯此報修單的帳單 (防止重複記帳)
       const qBills = query(collection(db, 'bills'), where('relatedRepairId', '==', ticketId));
       const billSnap = await getDocs(qBills);

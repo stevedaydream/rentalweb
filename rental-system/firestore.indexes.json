@@ -1,6 +1,14 @@
 {
   "indexes": [
     {
+      "collectionGroup": "smarttag_stock_movements",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "roomId", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "bills",
       "queryScope": "COLLECTION",
       "fields": [
@@ -243,6 +251,10 @@
     }
   ],
   "fieldOverrides": [
+    { "collectionGroup": "smarttag_rate_limits", "fieldPath": "expireAt", "ttl": true, "indexes": [] },
+    { "collectionGroup": "smarttag_studio_sessions", "fieldPath": "expireAt", "ttl": true, "indexes": [] },
+    { "collectionGroup": "smarttag_layouts", "fieldPath": "background", "indexes": [] },
+    { "collectionGroup": "versions", "fieldPath": "background", "indexes": [] },
     { "collectionGroup": "smarttag_assets", "fieldPath": "photo", "indexes": [] },
     { "collectionGroup": "smarttag_private_guides", "fieldPath": "password", "indexes": [] },
     { "collectionGroup": "smarttag_bindings", "fieldPath": "tokenHash", "indexes": [] }

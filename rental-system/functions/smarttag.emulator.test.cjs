@@ -76,6 +76,7 @@ test('SmartTag P0/P1 權限、生命週期與報修整合', async t => {
     assert.deepEqual(await ok('status', {}, landlord), { enabled: false })
     await expectStatus(404, 'issue', room, landlord)
     await db.doc('system_config/smarttag').set({ enabled: true, landlordIds: [landlord.uid, landlordB.uid] })
+    await db.doc('smarttag_rate_config/default').set({ enabled: true, key: randomUUID(), perMinute: 150 })
     assert.deepEqual(await ok('status', {}, landlord), { enabled: true })
     await expectStatus(403, 'manage', room, landlordB)
     await expectStatus(403, 'manage', room, tenant)
@@ -194,9 +195,150 @@ test('SmartTag P0/P1 權限、生命週期與報修整合', async t => {
     assert.equal(archived.asset.status, 'archived')
     assert.deepEqual(archived.history.map(event => event.action), ['archiveAsset', 'transferAsset', 'updateAsset', 'createAsset'])
   })
+  let operationsAsset
+  await t.test('P1 配置版本、租客唯讀與簽署點交快照', async () => {
+    operationsAsset = (await ok('createAsset', { ...room, name: '設備甲', model: '樣品 01' }, landlord)).assetId
+    const shape = { id: 'equipment', kind: 'asset', assetId: operationsAsset, x: 20, y: 30, width: 80, height: 60, rotation: 90 }
+    const layout = { ...room, version: 0, width: 400, height: 500, grid: 10, shapes: [shape] }
+    await expectStatus(403, 'saveLayout', layout, tenant)
+    await expectStatus(400, 'saveLayout', { ...layout, shapes: [{ ...shape, x: 399 }] }, landlord)
+    const saved = await ok('saveLayout', layout, landlord)
+    assert.equal(saved.layout.version, 1)
+    await expectStatus(409, 'saveLayout', layout, landlord)
+    await expectStatus(403, 'layout', room, tenantB)
+    await expectStatus(403, 'layout', room, former)
+    assert.equal((await ok('layout', room, tenant)).layout.shapes[0].assetId, operationsAsset)
+
+    const inspectionData = { landlordId: landlord.uid, tenantId: tenant.uid, roomId: 'roomA', status: 'draft',
+      items: [{ key: 'fixture', kind: 'asset', name: '樣品' }] }
+    const inspectionRef = db.doc('inspections/smartfixture')
+    await inspectionRef.set(inspectionData)
+    const snapshotInput = { ...room, inspectionId: inspectionRef.id, includeLayout: true,
+      mappings: [{ key: 'fixture', assetId: operationsAsset }] }
+    await expectStatus(403, 'saveInspectionAssets', snapshotInput, landlordB)
+    const savedInspection = await ok('saveInspectionAssets', snapshotInput, landlord)
+    assert.equal(savedInspection.snapshot.layout.version, 1)
+    assert.equal(savedInspection.snapshot.items[0].assetId, operationsAsset)
+    await inspectionRef.update({ status: 'signed' })
+    await expectStatus(400, 'saveInspectionAssets', snapshotInput, landlord)
+    await assert.rejects(setDoc(doc(landlord.browserDb, 'inspections', inspectionRef.id), { status: 'draft' }, { merge: true }), { code: 'permission-denied' })
+    await assert.rejects(setDoc(doc(landlord.browserDb, 'inspections', inspectionRef.id), { smartTagSnapshot: {} }, { merge: true }), { code: 'permission-denied' })
+    const listed = await getDoc(doc(tenant.browserDb, 'inspections', inspectionRef.id))
+    assert.equal(listed.data().smartTagSnapshot.items[0].name, '設備甲')
+    await ok('updateAsset', { targetType: 'asset', targetId: operationsAsset, version: 1, name: '新名稱' }, landlord)
+    assert.deepEqual((await inspectionRef.get()).data().smartTagSnapshot, savedInspection.snapshot)
+  })
+  let location
+  let stockItem
+  await t.test('P2 耗材同時領用、重送冪等、反向交易、保養與費用歸戶', async () => {
+    location = (await ok('saveLocation', { ...room, name: '置物箱', version: 0 }, landlord)).id
+    stockItem = (await ok('saveStock', { ...room, name: '過濾網', unit: '片', unitCost: 65, minimum: 2,
+      locationId: location, version: 0 }, landlord)).id
+    const record = { ...room, stockItemId: stockItem, quantity: 4, operation: 'receive', requestId: randomUUID() }
+    await Promise.all([ok('moveStock', record, landlord), ok('moveStock', record, landlord)])
+    await expectStatus(409, 'moveStock', { ...record, quantity: 2 }, landlord)
+    await expectStatus(403, 'moveStock', record, tenant)
+    const take = { ...room, stockItemId: stockItem, quantity: 3, operation: 'take' }
+    const outcomes = await Promise.all([request('moveStock', { ...take, requestId: randomUUID() }, landlord),
+      request('moveStock', { ...take, requestId: randomUUID() }, landlord)])
+    assert.deepEqual(outcomes.map(result => result.status).sort(), [200, 400])
+    const balance = (await ok('operations', room, landlord)).stock.find(row => row.id === stockItem)
+    assert.equal(balance.quantity, 1)
+    const reversal = { ...room, stockItemId: stockItem, operation: 'reverse', reversalId: outcomes.find(row => row.result).result.id }
+    await ok('moveStock', { ...reversal, requestId: randomUUID() }, landlord)
+    await expectStatus(409, 'moveStock', { ...reversal, requestId: randomUUID() }, landlord)
+    assert.equal((await ok('operations', room, landlord)).stock.find(row => row.id === stockItem).quantity, 4)
+    await assert.rejects(setDoc(doc(landlord.browserDb, 'smarttag_stock', stockItem), { quantity: 99 }, { merge: true }), { code: 'permission-denied' })
+
+    const repairRef = db.doc('repair_requests/maintenanceFixture')
+    await repairRef.set({ landlordId: landlord.uid, roomId: 'roomA', assetId: operationsAsset, status: 'completed' })
+    const service = { ...room, assetId: operationsAsset, performedAt: '2025-01-01', nextDueAt: '2025-02-01',
+      labor: 50, parts: 17, type: 'service', repairId: repairRef.id, requestId: randomUUID() }
+    await expectStatus(403, 'recordMaintenance', service, tenant)
+    const records = await Promise.all([ok('recordMaintenance', service, landlord), ok('recordMaintenance', service, landlord)])
+    assert.equal(records[0].id, records[1].id)
+    await expectStatus(409, 'recordMaintenance', { ...service, requestId: randomUUID() }, landlord)
+    const bills = await db.collection('bills').where('relatedRepairId', '==', repairRef.id).get()
+    assert.equal(bills.size, 1)
+    assert.equal(bills.docs[0].data().amount, 67)
+    assert.equal(bills.docs[0].data().propertyId, 'propertyA')
+    await assert.rejects(setDoc(doc(landlord.browserDb, 'bills', 'forgedSmartTagExpense'), {
+      landlordId: landlord.uid, relatedRepairId: 'smarttag_forged',
+    }), { code: 'permission-denied' })
+    await bills.docs[0].ref.delete()
+    await expectStatus(409, 'recordMaintenance', { ...service, requestId: randomUUID() }, landlord)
+  })
+  await t.test('P3 批次整批授權、依物業列舉、儲位 QR 撤銷及電表裝置金鑰', async () => {
+    const listed = await ok('studioTargets', { propertyId: 'propertyA', targetType: 'stock' }, landlord)
+    assert.equal(listed.targets[0].id, stockItem)
+    await expectStatus(403, 'studioTargets', { propertyId: 'propertyB' }, landlord)
+    const localTargets = [{ targetType: 'location', targetId: location }, { targetType: 'stock', targetId: stockItem }]
+    await expectStatus(403, 'issueBatch', { targets: [...localTargets, { targetType: 'room', targetId: 'foreign' }] }, landlord)
+    const batch = await ok('issueBatch', { targets: localTargets }, landlord)
+    assert.equal(batch.tags.length, 2)
+    for (const tag of batch.tags) {
+      assert.ok(tag.url.endsWith('/t/' + tag.token))
+      await expectStatus(404, 'resolve', { token: tag.token }, landlord)
+      await ok('activate', tag, landlord)
+      await expectStatus(404, 'resolve', { token: tag.token }, tenant)
+      assert.equal((await ok('resolve', { token: tag.token }, landlord)).kind, tag.targetType)
+      await ok('revoke', tag, landlord)
+      await expectStatus(404, 'resolve', { token: tag.token }, landlord)
+    }
+    const meterId = (await ok('saveAuxiliary', { ...room, name: '測試電表', kind: 'meter', version: 0 }, landlord)).id
+    const other = (await ok('saveAuxiliary', { ...room, name: '測試電表二', kind: 'meter', version: 0 }, landlord)).id
+    const { deviceKey } = await ok('provisionMeter', { ...room, meterId }, landlord)
+    const reading = { meterId, deviceKey, sequence: 1, kwh: 23.4 }
+    await expectStatus(404, 'meterReading', { ...reading, meterId: other })
+    await ok('meterReading', reading)
+    await ok('meterReading', reading)
+    await expectStatus(409, 'meterReading', { ...reading, kwh: 25 })
+    await expectStatus(400, 'meterReading', { ...reading, sequence: 2, kwh: 22 })
+    assert.equal((await ok('operations', room, landlord)).meters.find(row => row.id === meterId).kwh, 23.4)
+    await ok('revokeMeter', { ...room, meterId }, landlord)
+    await expectStatus(404, 'meterReading', { ...reading, sequence: 2 })
+    await db.doc('smarttag_plans/' + landlord.uid).set({ tier: 'doorplate' })
+    assert.deepEqual(await ok('plan', {}, landlord), { tier: 'doorplate' })
+    await expectStatus(403, 'operations', room, landlord)
+    await expectStatus(403, 'issueBatch', { targets: localTargets }, landlord)
+    await db.doc('smarttag_plans/' + landlord.uid).delete()
+  })
+  await t.test('NFC Studio 短效授權與角色隔離', async () => {
+    await expectStatus(403, 'startStudio', {}, tenant)
+    const session = (await ok('startStudio', {}, landlord)).studioSession
+    assert.match(session, /^[A-Za-z0-9_-]{32}$/)
+    const auth = { studioSession: session }
+    const properties = (await ok('studioTargets', auth)).properties
+    assert.deepEqual(properties.map(row => row.id), ['propertyA'])
+    await expectStatus(403, 'studioTargets', { ...auth, propertyId: 'propertyB' })
+    await expectStatus(403, 'plan', auth)
+    await expectStatus(403, 'operations', { ...room, ...auth })
+    const item = (await ok('issueBatch', { ...auth, targets: [{ targetType: 'room', targetId: 'roomB' }] })).tags[0]
+    await ok('activate', { ...item, ...auth })
+    assert.equal((await ok('resolve', { token: item.token })).kind, 'room')
+    await ok('revoke', { ...item, ...auth })
+    await expectStatus(404, 'resolve', { token: item.token })
+    const another = (await ok('startStudio', {}, landlord)).studioSession
+    await expectStatus(403, 'studioTargets', auth)
+    const digest = require('node:crypto').createHash('sha256').update(another).digest('hex')
+    await db.doc('smarttag_studio_sessions/' + digest).update({ expireAt: new Date(Date.now() - 1000) })
+    await expectStatus(403, 'studioTargets', { studioSession: another })
+    const latest = (await ok('startStudio', {}, landlord)).studioSession
+    await ok('stopStudio', {}, landlord)
+    await expectStatus(403, 'studioTargets', { studioSession: latest })
+  })
+  await t.test('App Check 可限制登入操作並保留匿名門牌相容性', async () => {
+    const flag = db.doc('system_config/smarttag')
+    await flag.update({ requireAppCheck: true })
+    try {
+      await expectStatus(400, 'manage', room, landlord)
+      await expectStatus(400, 'resolve', { token: roomToken }, tenant)
+      assert.equal((await ok('resolve', { token: roomToken })).access, 'visitor')
+    } finally { await flag.update({ requireAppCheck: false }) }
+  })
   await t.test('匿名短時間大量解析受到節流', async () => {
     let limited = false
-    for (let i = 0; i < 61; i++) {
+    for (let i = 0; i < 121; i++) {
       const response = await request('resolve', { token: 'bad' })
       if (response.status === 429) {
         limited = true
@@ -205,5 +347,8 @@ test('SmartTag P0/P1 權限、生命週期與報修整合', async t => {
       assert.equal(response.status, 404)
     }
     assert.equal(limited, true)
+    const shared = await db.collection('smarttag_rate_limits').get()
+    assert.ok(shared.docs.some(doc => doc.data().count > 0))
+    assert.ok(shared.docs.every(doc => /^[a-f0-9]{64}$/.test(doc.id) && doc.data().expireAt))
   })
 })

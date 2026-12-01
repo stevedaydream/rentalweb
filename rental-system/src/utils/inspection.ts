@@ -71,6 +71,7 @@ export interface InspectionSignature {
 }
 
 export interface Inspection {
+  smartTagSnapshot?: import('../services/smartTagLayout').InspectionAssetSnapshot
   id: string
   landlordId: string
   tenantDocId: string

@@ -69,6 +69,11 @@ v-if="result.access === 'tenant' && !reporting" type="button" class="underline"
         <p v-if="repairMessage" role="status">{{ repairMessage }}</p>
         <RouterLink v-if="repaired" class="underline" :to="{ name: 'TenantRepairs' }">查看報修紀錄</RouterLink>
       </section>
+      <RoomLayout v-if="result.layoutRoomId" :room-id="result.layoutRoomId" />
+      <section v-if="result.instructions" class="rounded-xl border border-gray-200 p-5 dark:border-gray-700">
+        <h2 class="text-lg font-bold">使用說明</h2>
+        <p class="whitespace-pre-wrap break-words">{{ result.instructions }}</p>
+      </section>
       <section v-if="result.occupantName" class="rounded-xl border border-gray-200 p-5 dark:border-gray-700">
         <h2 class="text-lg font-bold">目前承租人</h2>
         <p class="my-2">{{ result.occupantName }}</p>
@@ -76,7 +81,9 @@ v-if="result.access === 'tenant' && !reporting" type="button" class="underline"
       </section>
       <RouterLink
 v-if="result.roomId" class="underline"
-        :to="{ name: 'SmartTagManagement', query: { room: result.roomId, asset: result.assetId } }">管理{{ result.kind === 'asset' ? '設備' : '門牌' }}</RouterLink>
+        :to="{ name: 'SmartTagManagement', query: { room: result.roomId, asset: result.assetId, ops: result.targetId ? '1' : undefined, opsTarget: result.targetId ? result.kind + '/' + result.targetId : undefined } }">
+        {{ result.kind === 'asset' ? '管理設備' : result.kind === 'room' ? '管理門牌' : '管理標的' }}
+      </RouterLink>
     </template>
     <button
 v-if="!loading && !authStore.user" type="button" class="rounded-lg bg-gold-600 px-4 py-2 font-medium text-white"
@@ -88,6 +95,7 @@ v-if="!loading && !authStore.user" type="button" class="rounded-lg bg-gold-600 p
 <script setup lang="ts">
 import { reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import RoomLayout from '../components/smarttag/RoomLayout.vue'
 import ServicePageHeading from '../components/ServicePageHeading.vue'
 import { useAuthStore } from '../stores/auth'
 import { smartTag, type Resolution } from '../services/smartTag'

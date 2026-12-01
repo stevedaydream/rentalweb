@@ -1,6 +1,7 @@
 <template>
   <div class="service-page mx-auto max-w-6xl space-y-5" data-sentry-block>
     <ServicePageHeading role="landlord" title="數位門牌與設備" :links="[{ label: '返回房源管理', to: '/landlord/rooms' }]" />
+    <p v-if="plan && plan !== 'pilot'" class="text-sm">SmartTag 方案 · {{ plan === 'doorplate' ? '門牌' : '物業管理' }}</p>
     <p v-if="loading" role="status">讀取房源中…</p>
     <p v-else-if="!available" role="status">{{ notice || '此帳號尚未開放 SmartTag。' }}</p>
     <p v-else-if="!rooms.length">請先在房源管理將房間指派至建物。</p>
@@ -34,6 +35,22 @@
           <label v-for="[field, label] in guideFields" :key="field" class="block">{{ label }}
             <textarea v-model="guide[field]" class="field" maxlength="1000" rows="2" />
           </label>
+          <details class="space-y-2 rounded border border-gray-300 p-3 dark:border-gray-700">
+            <summary>查詢臺北市官方垃圾清運點</summary>
+            <label>行政區 <select v-model="trash.district" class="field">
+              <option value="">選擇行政區</option><option v-for="district in districts" :key="district">{{ district }}</option>
+            </select></label>
+            <label>里別或地點 <input v-model="trash.keyword" maxlength="60" class="field"></label>
+            <button type="button" class="secondary" :disabled="trash.loading" @click="lookupTrash">查詢點位</button>
+            <p v-if="trash.message" role="status">{{ trash.message }}</p>
+            <ul class="space-y-2">
+              <li v-for="(stop, index) in trash.stops" :key="index">
+                <button type="button" class="text-left underline" @click="useStop(stop)">
+                  {{ stop.address }} · {{ stop.start }}–{{ stop.end }}
+                </button>
+              </li>
+            </ul>
+          </details>
           <div class="grid gap-3 sm:grid-cols-2">
             <label>官方來源 <input v-model="guide.source" class="field" maxlength="300"></label>
             <label>資料核對日期 <input v-model="guide.checkedOn" type="date" class="field"></label>
@@ -127,6 +144,18 @@ v-if="details.tagStatus && details.tagStatus !== 'revoked'" type="button" class=
           </form>
         </section>
       </div>
+      <template v-if="plan !== 'doorplate' && roomId && details">
+        <details :open="layoutOpen" class="space-y-3" @toggle="layoutOpen = disclosureOpen($event)">
+          <summary class="cursor-pointer font-semibold">房間 2D 配置</summary>
+          <RoomLayout v-if="layoutOpen" :key="roomId" :room-id="roomId" :assets="assets" editable />
+        </details>
+        <details :open="opsOpen" class="space-y-3" @toggle="opsOpen = disclosureOpen($event)">
+          <summary class="cursor-pointer font-semibold">庫存、保養與批量標籤</summary>
+          <SmartTagOperations
+            v-if="opsOpen" :key="roomId" :room-id="roomId" :assets="assets"
+            :initial-target="typeof route.query.opsTarget === 'string' ? route.query.opsTarget : undefined" />
+        </details>
+      </template>
     </template>
   </div>
 </template>
@@ -134,6 +163,8 @@ v-if="details.tagStatus && details.tagStatus !== 'revoked'" type="button" class=
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import RoomLayout from '../../components/smarttag/RoomLayout.vue'
+import SmartTagOperations from '../../components/smarttag/SmartTagOperations.vue'
 import ServicePageHeading from '../../components/ServicePageHeading.vue'
 import { smartTag, type AssetFields, type Guide, type Management, type Wifi } from '../../services/smartTag'
 import { getRooms } from '../../services/roomService'
@@ -142,12 +173,17 @@ import { toQrDataUrl } from '../../utils/qr'
 import type { Room } from '../../types'
 
 const route = useRoute()
+const layoutOpen = ref(false)
+const opsOpen = ref(route.query.ops === '1')
+const disclosureOpen = (event: globalThis.Event) => (event.currentTarget as globalThis.HTMLDetailsElement).open
+watch(() => route.query.ops, value => { if (value === '1') opsOpen.value = true })
 const authStore = useAuthStore()
 const rooms = ref<Room[]>([])
 const roomId = ref('')
 const selected = ref('')
 const destination = ref('')
 const available = ref(false)
+const plan = ref<'pilot' | 'doorplate' | 'operations'>()
 const loading = ref(true)
 const refreshing = ref(false)
 const busy = ref(false)
@@ -161,6 +197,30 @@ const qrUrl = computed(() => toQrDataUrl(issuedUrl.value))
 const tagLabels = { active: '使用中', pending: '待寫入驗證', revoked: '已停用' }
 const actionLabels: Record<string, string> = {
   createAsset: '新增', updateAsset: '修改', transferAsset: '調度', archiveAsset: '報廢',
+}
+type TrashStop = { address: string; start: string; end: string }
+const districts = ['松山區', '信義區', '大安區', '中山區', '中正區', '大同區', '萬華區', '文山區', '南港區', '內湖區', '士林區', '北投區']
+const trash = reactive({ district: '', keyword: '', loading: false, message: '', stops: [] as TrashStop[], source: '', checkedOn: '' })
+async function lookupTrash() {
+  const currentRoom = roomId.value
+  trash.loading = true
+  trash.message = ''
+  trash.stops = []
+  try {
+    const results = await smartTag<{ stops: TrashStop[]; source: string; checkedOn: string }>('trashLookup', {
+      district: trash.district, keyword: trash.keyword,
+    })
+    if (roomId.value !== currentRoom) return
+    Object.assign(trash, results)
+    if (!results.stops.length) trash.message = '找不到點位，請調整關鍵字。'
+  } catch (reason) {
+    if (roomId.value === currentRoom) trash.message = reason instanceof Error ? reason.message : '暫時無法查詢。'
+  } finally { trash.loading = false }
+}
+function useStop(stop: TrashStop) {
+  guide.trash = `${stop.address}，${stop.start}–${stop.end}。清運日、分類與臨時停收以臺北市環保局公告為準。`
+  guide.source = trash.source
+  guide.checkedOn = trash.checkedOn
 }
 const guideFields = [
   ['transport', '交通'], ['shops', '商店'], ['medical', '醫療'], ['trash', '垃圾清運與分類'],
@@ -226,6 +286,7 @@ onMounted(async () => {
     if (!authStore.user?.uid) return
     available.value = (await smartTag<{ enabled: boolean }>('status')).enabled
     if (!available.value) return
+    plan.value = (await smartTag<{ tier: 'pilot' | 'doorplate' | 'operations' }>('plan')).tier
     rooms.value = (await getRooms(authStore.user.uid)).filter(room => room.propertyId)
     const initial = rooms.value.find(room => room.id === route.query.room) ?? rooms.value[0]
     roomId.value = initial?.id ?? ''

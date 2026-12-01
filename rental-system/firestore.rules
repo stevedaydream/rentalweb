@@ -163,11 +163,18 @@ service cloud.firestore {
           safeField('landlordId') == request.auth.uid ||
           safeField('tenantId')   == request.auth.uid
         ));
-      allow create: if isAdmin() || isCreatingAsLandlord();
-      allow update: if isAdmin() || isLandlordData()
-        || (isSignedIn() && safeField('tenantId') == request.auth.uid
+      allow create: if (isAdmin() || isCreatingAsLandlord())
+        && !request.resource.data.keys().hasAny(['smartTagMaintenanceId'])
+        && !(request.resource.data.get('relatedRepairId', '') is string
+          && request.resource.data.get('relatedRepairId', '').matches('smarttag_.*'));
+      allow update: if !request.resource.data.diff(resource.data).affectedKeys().hasAny(['smartTagMaintenanceId'])
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['relatedRepairId'])
+          || !(request.resource.data.get('relatedRepairId', '') is string
+            && request.resource.data.get('relatedRepairId', '').matches('smarttag_.*')))
+        && (isAdmin() || isLandlordData()
+          || (isSignedIn() && safeField('tenantId') == request.auth.uid
             && request.resource.data.diff(resource.data).affectedKeys()
-               .hasOnly(['status', 'paymentDate', 'paymentProofUrl', 'updatedAt']));
+               .hasOnly(['status', 'paymentDate', 'paymentProofUrl', 'updatedAt'])));
       allow delete: if isAdmin() || isLandlordData();
     }
 
@@ -343,8 +350,14 @@ service cloud.firestore {
       allow read: if isLandlordData() || isAdmin() || isOwner('tenantId')
         || (isSignedIn() && safeField('tenantDocId') != ''
             && get(/databases/$(database)/documents/tenants/$(resource.data.tenantDocId)).data.get('uid', '') == request.auth.uid);
-      allow create: if isCreatingAsLandlord() || isAdmin();
-      allow update, delete: if isLandlordData() || isAdmin();
+      allow create: if !request.resource.data.keys().hasAny(['smartTagSnapshot'])
+        && (isCreatingAsLandlord() || isAdmin());
+      allow update: if !request.resource.data.diff(resource.data).affectedKeys().hasAny(['smartTagSnapshot'])
+        && (!(resource.data.keys().hasAny(['smartTagSnapshot']) && resource.data.status == 'signed')
+          || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['photoCleanupAt', 'updatedAt']))
+        && (isLandlordData() || isAdmin());
+      allow delete: if (!resource.data.keys().hasAny(['smartTagSnapshot']) || resource.data.status != 'signed')
+        && (isLandlordData() || isAdmin());
     }
 
     // 租客啟用連結 (tenant_activations) — 一次性登入憑證，等同鑰匙

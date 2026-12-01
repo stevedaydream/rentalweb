@@ -79,6 +79,9 @@
         </li>
       </ul>
 
+      <div v-if="insp.smartTagSnapshot" class="px-4 pb-4">
+        <InspectionSnapshot :inspection-id="insp.id" :entries="insp.items" :snapshot="insp.smartTagSnapshot" />
+      </div>
       <div class="p-4 bg-surface-light dark:bg-ink-800/50 flex gap-6">
         <div v-for="sig in signaturesOf(insp)" :key="sig.who" class="flex-1 min-w-0">
           <p class="text-[11px] text-text-secondary-light mb-1">{{ sig.who }}</p>
@@ -99,6 +102,7 @@ import { ref, onMounted } from 'vue'
 import { db } from '../../firebase/config'
 import { collection, getDocs, query, where } from 'firebase/firestore'
 import { useAuthStore } from '../../stores/auth'
+import InspectionSnapshot from '../../components/smarttag/InspectionSnapshot.vue'
 import PhotoLightbox from '../../components/inspection/PhotoLightbox.vue'
 import inspectionTemplate from '../../templates/moveInInspection.html?raw'
 import { printHtmlPdf } from '../../utils/contractRender'

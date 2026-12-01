@@ -97,6 +97,23 @@ export const buildPhotoSection = (items: InspectionEntry[]): string => {
   return `<div class="sec-label">瑕疵存證 Photo Evidence</div><div class="shots">${blocks}</div>`
 }
 
+export function buildSmartTagSection(snapshot: Inspection['smartTagSnapshot']): string {
+  if (!snapshot || (!snapshot.items.length && !snapshot.layout)) return ''
+  const rows = snapshot.items.map(item =>
+    `<li>${escapeHtml([item.name, item.brand, item.model].filter(Boolean).join(' · '))}</li>`).join('')
+  const layout = snapshot.layout
+  const scaled = (value: number, max: number) => Number.isFinite(value) && max > 0
+    ? Math.min(100, Math.max(0, value / max * 100)) : 0
+  const figure = layout && layout.width > 0 && layout.height > 0 ? `
+    <div style="position:relative;width:100%;height:${Math.min(300, 500 * layout.height / layout.width)}px;border:1px solid #777;overflow:hidden">
+      ${layout.shapes.map(shape => `<div style="position:absolute;left:${scaled(shape.x, layout.width)}%;top:${scaled(shape.y, layout.height)}%;
+        width:${scaled(shape.width, layout.width)}%;height:${scaled(shape.height, layout.height)}%;
+        transform:rotate(${Number.isFinite(shape.rotation) ? shape.rotation : 0}deg);
+        border:1px solid #777;background:#f3efe5;overflow:hidden;font-size:9px;text-align:center">${escapeHtml(shape.label)}</div>`).join('')}
+    </div><p>配置版本 ${escapeHtml(layout.version)} · ${escapeHtml(layout.width)} × ${escapeHtml(layout.height)} cm</p>` : ''
+  return `<div style="break-inside:avoid"><div class="sec-label">設備與配置附件</div>${rows ? `<ul>${rows}</ul>` : ''}${figure}</div>`
+}
+
 export interface PdfExtra {
   today: string
   leaseStart?: string
@@ -106,7 +123,7 @@ export interface PdfExtra {
 }
 
 export const buildPdfData = (
-  insp: Pick<Inspection, 'id' | 'items' | 'tenantName' | 'roomName' | 'type'>,
+  insp: Pick<Inspection, 'id' | 'items' | 'tenantName' | 'roomName' | 'type' | 'smartTagSnapshot'>,
   extra: PdfExtra,
 ): Record<string, string> => {
   const items = insp.items || []
@@ -125,6 +142,7 @@ export const buildPdfData = (
     itemRows: buildItemRows(items),
     contestedSection: buildContestedSection(items),
     photoSection: buildPhotoSection(items),
+    smartTagSection: buildSmartTagSection(insp.smartTagSnapshot),
     landlordSignature: extra.landlordSignature,
     tenantSignature: extra.tenantSignature,
   }

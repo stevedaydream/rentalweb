@@ -48,7 +48,10 @@ export interface Management {
 }
 
 export interface Resolution {
-  kind: 'room' | 'asset'
+  kind: 'room' | 'asset' | 'location' | 'stock' | 'meter' | 'common'
+  layoutRoomId?: string
+  instructions?: string
+  targetId?: string
   access: 'visitor' | 'tenant' | 'landlord'
   name?: string
   guide?: Guide | null

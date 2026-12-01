@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   escapeHtml, buildItemRows, buildContestedSection, buildPhotoSection,
-  buildPdfData, pdfFileName,
+  buildPdfData, buildSmartTagSection, pdfFileName,
 } from './inspectionPdf'
 import { makeEntry, markDispute, resolveDispute, type InspectionEntry } from './inspection'
 
@@ -167,5 +167,27 @@ describe('pdfFileName', () => {
   it('沒有姓名時仍產生可用檔名', () => {
     expect(pdfFileName({ id: 'aaaa1111', tenantName: '', type: 'movein' }, '2026-08-23'))
       .toContain('租客')
+  })
+})
+
+
+describe('SmartTag 點交附件', () => {
+  it('列印簽署快照中的設備與配置，並跳脫原始文字', () => {
+    expect(buildSmartTagSection(undefined)).toBe('')
+    const result = buildSmartTagSection({
+      roomId: 'roomA',
+      items: [{ itemKey: 'a', assetId: 'assetA', name: '<script>', brand: '品牌', model: '機型' }],
+      layout: {
+        version: 7, width: 500, height: 400, grid: 10,
+        shapes: [{ id: 'shapeA', kind: 'asset', label: '<img>', assetId: 'assetA',
+          x: 100, y: 50, width: 40, height: 60, rotation: 90 }],
+      },
+    })
+    expect(result).toContain('配置版本 7')
+    expect(result).toContain('left:20%')
+    expect(result).toContain('rotate(90deg)')
+    expect(result).toContain('&lt;script&gt;')
+    expect(result).toContain('&lt;img&gt;')
+    expect(result).not.toContain('<script>')
   })
 })

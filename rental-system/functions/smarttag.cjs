@@ -1,6 +1,17 @@
-const { createHash, randomBytes } = require('node:crypto')
+const { createHash, createHmac, randomBytes } = require('node:crypto')
 const { FieldValue } = require('firebase-admin/firestore')
 const { HttpsError } = require('firebase-functions/v2/https')
+
+const { extensions, READ_ACTIONS } = require('./smarttag-operations.cjs')
+const { findTrashStops } = require('./smarttag-trash.cjs')
+const { SITE_URL } = require('./line/presentation.cjs')
+const projectId = process.env.GCLOUD_PROJECT
+const tagOrigin = typeof projectId === 'string' && /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(projectId)
+  ? 'https://' + projectId + '.web.app' : SITE_URL
+const EXTENSIONS = ['layout', 'saveLayout', 'saveInspectionAssets', 'operations', 'saveLocation',
+  'saveAuxiliary', 'saveStock', 'moveStock', 'recordMaintenance', 'provisionMeter', 'revokeMeter']
+const STUDIO_ACTIONS = ['studioTargets', 'issue', 'issueBatch', 'activate', 'revoke']
+const EXTRA = { location: 'smarttag_locations', stock: 'smarttag_stock', meter: 'smarttag_auxiliary', common: 'smarttag_auxiliary' }
 
 const TOKEN = /^[A-Za-z0-9_-]{32}$/
 const ID = /^[A-Za-z0-9_-]{1,128}$/
@@ -70,18 +81,47 @@ function limitResolve(rawRequest) {
   else resolverBuckets.set(key, { bucket, count: 1 })
 }
 
+let sharedRateConfig
+async function limitAcrossInstances(db, rawRequest) {
+  if (!rawRequest) return
+  const now = Date.now()
+  if (!sharedRateConfig || sharedRateConfig.expires <= now) {
+    const data = (await db.doc('smarttag_rate_config/default').get()).data()
+    sharedRateConfig = { data, expires: now + 30000 }
+  }
+  const config = sharedRateConfig.data
+  if (config?.enabled !== true) return
+  if (typeof config.key !== 'string' || config.key.length < 32 ||
+      !Number.isInteger(config.perMinute) || config.perMinute < 5 || config.perMinute > 300) {
+    fail('unavailable', '暫時無法確認請求限額')
+  }
+  const minute = Math.floor(now / 60000)
+  const digest = createHmac('sha256', config.key).update(minute + '/' + (rawRequest.ip || 'unknown')).digest('hex')
+  const docRef = db.doc('smarttag_rate_limits/' + digest)
+  await db.runTransaction(async tx => {
+    const current = (await tx.get(docRef)).data()
+    if ((current?.count ?? 0) >= config.perMinute) fail('resource-exhausted', '請稍後再試')
+    tx.set(docRef, { count: (current?.count ?? 0) + 1, expireAt: new Date((minute + 5) * 60000) })
+  })
+}
+
 async function handleSmartTag(db, request) {
   request.rawRequest?.res?.set('Cache-Control', 'private, no-store')
   const input = request.data
   if (!input || typeof input !== 'object' || Array.isArray(input)) invalid()
-  if (input.action === 'resolve') {
+  if (input.action === 'resolve' || input.action === 'meterReading') {
     limitResolve(request.rawRequest)
-    if (typeof input.token !== 'string' || !TOKEN.test(input.token)) unavailable()
+    const credential = input.action === 'resolve' ? input.token : input.deviceKey
+    if (typeof credential !== 'string' || !TOKEN.test(credential)) unavailable()
+    await limitAcrossInstances(db, request.rawRequest)
   }
   const ref = (collection, key) => db.collection(collection).doc(key)
   const flagRef = ref('system_config', 'smarttag')
-  const uid = request.auth?.uid
-  const userRef = uid ? ref('users', uid) : null
+  const authUid = request.auth?.uid
+  if (input.studioSession !== undefined && (!authUid || STUDIO_ACTIONS.includes(input.action))) {
+    limitResolve(request.rawRequest)
+    if (typeof input.studioSession !== 'string' || !TOKEN.test(input.studioSession) || !STUDIO_ACTIONS.includes(input.action)) denied()
+  }
   const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei', dateStyle: 'short' }).format(new Date())
   const roomRef = key => ref('rooms', key)
   const assetRef = key => ref('smarttag_assets', key)
@@ -90,20 +130,37 @@ async function handleSmartTag(db, request) {
   const publicRef = key => ref('smarttag_public_guides', key)
   const privateRef = key => ref('smarttag_private_guides', key)
 
-  return db.runTransaction(async tx => {
+  const result = await db.runTransaction(async tx => {
     const read = async doc => (await tx.get(doc)).data()
+    let uid = authUid
+    if (!uid && input.studioSession) {
+      const sessionHash = hash(input.studioSession)
+      const session = await read(ref('smarttag_studio_sessions', sessionHash))
+      if (!session || session.expireAt.toMillis() <= Date.now()) denied()
+      const active = await read(ref('smarttag_studio_active', session.uid))
+      const account = await read(ref('platform_accounts', session.uid))
+      if (active?.hash !== sessionHash || account?.archived ||
+          ['landlord', 'all', 'deleting', 'deleted'].includes(account?.mode)) denied()
+      uid = session.uid
+    }
+    const userRef = uid ? ref('users', uid) : null
     const flag = await read(flagRef)
     if (input.action === 'status') {
       const user = userRef && await read(userRef)
       return { enabled: user?.role === 'landlord' && enabled(flag, uid) }
     }
     if (flag?.enabled !== true) unavailable()
+    if (flag.requireAppCheck === true && authUid && !request.app) {
+      fail('failed-precondition', '裝置驗證失敗，請重新開啟頁面')
+    }
 
     async function getTarget(type, targetId, rejecting) {
-      if (type !== 'room' && type !== 'asset') return rejecting()
+      if (!['room', 'asset', ...Object.keys(EXTRA)].includes(type)) return rejecting()
       const asset = type === 'asset' ? await read(assetRef(targetId)) : null
-      if (type === 'asset' && !asset) return rejecting()
-      const roomId = asset ? asset.roomId : targetId
+      const extra = EXTRA[type] ? await read(ref(EXTRA[type], targetId)) : null
+      if ((type === 'asset' && !asset) || (EXTRA[type] && (!extra ||
+          (EXTRA[type] === 'smarttag_auxiliary' && extra.kind !== type)))) return rejecting()
+      const roomId = asset?.roomId ?? extra?.roomId ?? targetId
       if (!roomId || !ID.test(roomId)) return rejecting()
       const room = await read(roomRef(roomId))
       if (!room || !room.propertyId || !ID.test(room.propertyId)) return rejecting()
@@ -111,9 +168,10 @@ async function handleSmartTag(db, request) {
       if (!ID.test(room.landlordId ?? '')) return rejecting()
       const account = await read(ref('platform_accounts', room.landlordId))
       if (account?.archived || ['all', 'deleting', 'deleted'].includes(account?.mode)) return rejecting()
+      const record = asset || extra
       if (!property || property.landlordId !== room.landlordId ||
-          (asset && (asset.landlordId !== room.landlordId || asset.propertyId !== room.propertyId))) return rejecting()
-      return { room, roomId, asset, landlordId: room.landlordId, propertyId: room.propertyId }
+          (record && (record.landlordId !== room.landlordId || record.propertyId !== room.propertyId))) return rejecting()
+      return { room, roomId, asset, extra, landlordId: room.landlordId, propertyId: room.propertyId }
     }
     async function findOccupant(target, query) {
       const candidates = await tx.get(query.limit(21))
@@ -151,7 +209,40 @@ async function handleSmartTag(db, request) {
       })
     }
     const user = userRef && await read(userRef)
+    async function plan(landlordId) {
+      const tier = (await read(ref('smarttag_plans', landlordId)))?.tier
+      return tier === 'doorplate' || tier === 'operations' ? tier : 'pilot'
+    }
+    if (input.action === 'plan') {
+      if (!uid || user?.role !== 'landlord' || !enabled(flag, uid)) denied()
+      return { tier: await plan(uid) }
+    }
+    if (input.action === 'meterReading') {
+      const meterId = id(input.meterId)
+      const meter = await getTarget('meter', meterId, unavailable)
+      if (!enabled(flag, meter.landlordId) || await plan(meter.landlordId) === 'doorplate') unavailable()
+      const key = await read(ref('smarttag_meter_keys', meterId))
+      if (key?.hash !== hash(input.deviceKey) || key.landlordId !== meter.landlordId ||
+          key.propertyId !== meter.propertyId || key.roomId !== meter.roomId) unavailable()
+      if (!Number.isSafeInteger(input.sequence) || input.sequence < 0 ||
+          !Number.isFinite(input.kwh) || input.kwh < 0 || input.kwh > 1e9) invalid()
+      const readingRef = ref('smarttag_meter_latest', meterId)
+      const current = await read(readingRef)
+      const sameProvision = current?.provisionId === key.provisionId
+      if (sameProvision && input.sequence <= current.sequence) {
+        if (input.sequence === current.sequence && input.kwh === current.kwh) return { ok: true }
+        fail('already-exists', '讀值序號已使用')
+      }
+      if (sameProvision && input.kwh < current.kwh) fail('failed-precondition', '累計讀值不可倒退')
+      tx.set(readingRef, { sequence: input.sequence, kwh: input.kwh, provisionId: key.provisionId,
+        landlordId: meter.landlordId, propertyId: meter.propertyId, roomId: meter.roomId, updatedAt: timestamp() })
+      return { ok: true }
+    }
 
+    if (input.action === 'trashLookup') {
+      if (!uid || user?.role !== 'landlord' || !enabled(flag, uid)) denied()
+      return null
+    }
     if (input.action === 'resolve') {
       const tokenHash = hash(input.token)
       const tag = await read(tagRef(tokenHash))
@@ -163,6 +254,11 @@ async function handleSmartTag(db, request) {
       if (binding?.tokenHash !== tokenHash) unavailable()
       const landlord = uid === target.landlordId && user?.role === 'landlord'
       const tenant = await getTenant(target, user)
+      if (target.extra) {
+        if (!landlord && (!tenant || tag.targetType !== 'common')) unavailable()
+        return { kind: tag.targetType, access: landlord ? 'landlord' : 'tenant', name: target.extra.name,
+          instructions: target.extra.instructions ?? '', ...(landlord ? { roomId: target.roomId, targetId: tag.targetId } : {}) }
+      }
       if (tag.targetType === 'asset') {
         if (!landlord && !tenant) unavailable()
         const { name, category, brand, model, manual } = target.asset
@@ -184,7 +280,7 @@ async function handleSmartTag(db, request) {
       const occupant = landlord ? await findOccupant(target, db.collection('tenants').where('roomId', '==', target.roomId)
         .where('status', '==', 'active')) : null
       return { kind: 'room', access: landlord ? 'landlord' : 'tenant', guide, wifi, equipment, name: target.room.name,
-        lease: tenant?.lease ?? null, ...(landlord ? { roomId: target.roomId, occupantName: occupant?.tenant.name ?? null } : {}) }
+        lease: tenant?.lease ?? null, layoutRoomId: target.roomId, ...(landlord ? { roomId: target.roomId, occupantName: occupant?.tenant.name ?? null } : {}) }
     }
 
     if (input.action === 'repair') {
@@ -214,7 +310,83 @@ async function handleSmartTag(db, request) {
       return { ok: true }
     }
 
+    if (EXTENSIONS.includes(input.action)) {
+      if (!uid) denied()
+      const targetId = id(input.targetId)
+      const target = await getTarget('room', targetId, denied)
+      if (!enabled(flag, target.landlordId) || await plan(target.landlordId) === 'doorplate') denied()
+      return extensions({ input, db, tx, read, ref, uid, today, user, flag, target, targetId, getTarget, getTenant,
+        enabled, audit, id, text, date, hash, invalid, denied, fail, timestamp })
+    }
     if (!uid || user?.role !== 'landlord' || !enabled(flag, uid)) denied()
+    if (input.action === 'startStudio' || input.action === 'stopStudio') {
+      const active = ref('smarttag_studio_active', uid)
+      if (input.action === 'stopStudio') {
+        tx.delete(active)
+        return { ok: true }
+      }
+      const studioSession = randomBytes(24).toString('base64url')
+      const sessionHash = hash(studioSession)
+      const expireAt = new Date(Date.now() + 15 * 60000)
+      tx.create(ref('smarttag_studio_sessions', sessionHash), { uid, expireAt })
+      tx.set(active, { hash: sessionHash })
+      return { studioSession, expiresAt: expireAt.toISOString() }
+    }
+    function issue({ target, targetType, targetId, pointer, binding, oldTag }) {
+      const token = randomBytes(24).toString('base64url')
+      const tokenHash = hash(token)
+      if (oldTag) tx.update(tagRef(binding.tokenHash), { status: 'revoked', revokedAt: timestamp(), updatedAt: timestamp() })
+      tx.create(tagRef(tokenHash), {
+        landlordId: uid, propertyId: target.propertyId, roomId: target.roomId, targetType, targetId,
+        status: 'pending', createdAt: timestamp(), updatedAt: timestamp(),
+      })
+      tx.set(pointer, { tokenHash })
+      audit('tag.issue', target, { targetType, targetId, replaced: !!oldTag })
+      return { token, url: tagOrigin + '/t/' + token }
+    }
+    if (input.action === 'issueBatch') {
+      if (await plan(uid) === 'doorplate') denied()
+      if (!Array.isArray(input.targets) || !input.targets.length || input.targets.length > 20) invalid()
+      const items = []
+      const unique = new Set()
+      for (const item of input.targets) {
+        if (!item || !['room', 'asset', ...Object.keys(EXTRA)].includes(item.targetType)) invalid()
+        const targetType = item.targetType
+        const targetId = id(item.targetId)
+        const composite = targetType + '/' + targetId
+        if (unique.has(composite)) invalid()
+        unique.add(composite)
+        const target = await getTarget(targetType, targetId, denied)
+        if (target.landlordId !== uid || target.asset?.status === 'archived') denied()
+        const pointer = bindingRef(targetType, targetId)
+        const binding = await read(pointer)
+        const oldTag = binding && await read(tagRef(binding.tokenHash))
+        if (oldTag && (oldTag.landlordId !== uid || oldTag.targetType !== targetType || oldTag.targetId !== targetId)) denied()
+        items.push({ targetType, targetId, target, pointer, binding, oldTag })
+      }
+      return { tags: items.map(item => ({ targetType: item.targetType, targetId: item.targetId, ...issue(item) })) }
+    }
+    if (input.action === 'studioTargets') {
+      if (!input.propertyId) {
+        const records = await tx.get(db.collection('properties').where('landlordId', '==', uid).limit(101))
+        if (records.size > 100) fail('resource-exhausted', '請指定物業識別碼')
+        return { properties: records.docs.map(doc => ({ id: doc.id, name: doc.data().name ?? '' })) }
+      }
+      const propertyId = id(input.propertyId)
+      if ((await read(ref('properties', propertyId)))?.landlordId !== uid) denied()
+      const types = { room: 'rooms', asset: 'smarttag_assets', ...EXTRA }
+      const type = input.targetType ?? 'room'
+      if (!Object.hasOwn(types, type)) invalid()
+      let query = db.collection(types[type]).where('propertyId', '==', propertyId).orderBy('__name__')
+      if (input.after) query = query.startAfter(ref(types[type], id(input.after)))
+      const docs = (await tx.get(query.limit(21))).docs
+      const targets = docs.slice(0, 20).filter(doc => {
+        const data = doc.data()
+        return data.landlordId === uid && data.status !== 'archived' &&
+          (!['meter', 'common'].includes(type) || data.kind === type)
+      }).map(doc => ({ id: doc.id, name: doc.data().name ?? '', roomId: type === 'room' ? doc.id : doc.data().roomId }))
+      return { targets, next: docs.length > 20 ? docs[19].id : null }
+    }
     const targetType = input.targetType ?? 'room'
     const targetId = id(input.targetId)
     const target = await getTarget(targetType, targetId, denied)
@@ -311,18 +483,7 @@ async function handleSmartTag(db, request) {
     const binding = await read(pointer)
     const oldTag = binding && await read(tagRef(binding.tokenHash))
     if (oldTag && (oldTag.landlordId !== uid || oldTag.targetType !== targetType || oldTag.targetId !== targetId)) denied()
-    if (input.action === 'issue') {
-      const token = randomBytes(24).toString('base64url')
-      const tokenHash = hash(token)
-      if (oldTag) tx.update(tagRef(binding.tokenHash), { status: 'revoked', revokedAt: timestamp(), updatedAt: timestamp() })
-      tx.create(tagRef(tokenHash), {
-        landlordId: uid, propertyId: target.propertyId, roomId: target.roomId, targetType, targetId,
-        status: 'pending', createdAt: timestamp(), updatedAt: timestamp(),
-      })
-      tx.set(pointer, { tokenHash })
-      audit('tag.issue', target, { targetType, targetId, replaced: !!oldTag })
-      return { token }
-    }
+    if (input.action === 'issue') return issue({ target, targetType, targetId, pointer, binding, oldTag })
     if (input.action === 'activate') {
       if (typeof input.token !== 'string' || !TOKEN.test(input.token) || hash(input.token) !== binding?.tokenHash ||
           oldTag?.propertyId !== target.propertyId || oldTag?.roomId !== target.roomId ||
@@ -342,7 +503,8 @@ async function handleSmartTag(db, request) {
       return { ok: true }
     }
     invalid()
-  }, input.action === 'resolve' || input.action === 'status' || input.action === 'manage' ? { readOnly: true } : undefined)
+  }, input.action === 'resolve' || input.action === 'status' || input.action === 'manage' || READ_ACTIONS.includes(input.action) || ['trashLookup', 'plan'].includes(input.action) ? { readOnly: true } : undefined)
+  return input.action === 'trashLookup' ? findTrashStops(input.district, input.keyword, today) : result
 }
 
 module.exports = { handleSmartTag }
