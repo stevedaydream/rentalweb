@@ -29,7 +29,7 @@ export default defineConfig({
       },
       workbox: {
         // 【加入這行】告訴 Service Worker 不要攔截 Firebase 的內部路由
-        navigateFallbackDenylist: [/^\/__/],
+        navigateFallbackDenylist: [/^\/__/, /^\/t\//],
         globPatterns: ['**/*.{js,css,html,ico,png,svg}']
       }
     }),

@@ -15,6 +15,7 @@ import {
 import { doc, getDoc, updateDoc } from 'firebase/firestore';
 import { useRouter } from 'vue-router';
 import { useUserStore } from './user';
+import { takeSmartTag } from '../utils/smartTagLogin';
 import { loginDestination } from '../utils/loginDestination';
 
 export const useAuthStore = defineStore('auth', () => {
@@ -45,7 +46,9 @@ export const useAuthStore = defineStore('auth', () => {
         const profile = docSnap.data();
         userProfile.value = profile;
         userStore.setProfile(firebaseUser.uid, profile); // 填入快取
-        const targetPath = loginDestination(profile.role, router.currentRoute.value.query.redirect);
+        const query = router.currentRoute.value.query;
+        const smartTagPath = query.smarttag === '1' ? takeSmartTag() : undefined;
+        const targetPath = smartTagPath ?? loginDestination(profile.role, query.redirect);
         router.replace(targetPath).catch(() => {
           window.location.replace(targetPath);
         });

@@ -111,13 +111,14 @@ service cloud.firestore {
           safeField('landlordId') == request.auth.uid ||
           safeField('tenantId')   == request.auth.uid
         ));
-      allow create: if isAdmin()
-        || (isSignedIn() && (
+      allow create: if !ticketId.matches('smarttag_.*')
+        && !request.resource.data.keys().hasAny(['assetId', 'assetName'])
+        && (isAdmin() || (isSignedIn() && (
           request.resource.data.landlordId == request.auth.uid ||
           request.resource.data.tenantId   == request.auth.uid
-        ));
-      allow update: if isAdmin()
-        || (isSignedIn() && safeField('landlordId') == request.auth.uid);
+        )));
+      allow update: if !request.resource.data.diff(resource.data).affectedKeys().hasAny(['assetId', 'assetName'])
+        && (isAdmin() || (isSignedIn() && safeField('landlordId') == request.auth.uid));
       allow delete: if isAdmin()
         || (isSignedIn() && safeField('landlordId') == request.auth.uid);
     }
@@ -364,6 +365,11 @@ service cloud.firestore {
       allow read: if isLandlordData() || isAdmin();
       allow create: if isCreatingAsLandlord() || isAdmin();
       allow update, delete: if isLandlordData() || isAdmin();
+    }
+
+    // SmartTag 資料由 callable 投影及交易處理。即使房東也不能直接取用標籤或指南。
+    match /{collection}/{document=**} {
+      allow read, write: if false;
     }
 
     // 系統設定 (system_config) — 目前僅 features（功能維護開關）

@@ -2,6 +2,7 @@
 import { createRouter, createWebHistory } from 'vue-router';
 import { useAuthStore } from '../stores/auth';
 import { useFeatureFlagStore } from '../stores/featureFlags';
+import { takeSmartTag } from '../utils/smartTagLogin';
 import { featureForRoute } from '../utils/featureFlags';
 import { auth, db } from '../firebase/config';
 import { doc, getDoc } from 'firebase/firestore';
@@ -62,6 +63,7 @@ const SignContract = () => import('../views/SignContract.vue');
 const routes = [
   { path: '/', name: 'Identity', component: Identity },
   { path: '/login', name: 'Login', component: Login },
+  { path: '/t/:token', name: 'SmartTag', component: () => import('../views/SmartTag.vue') },
   { path: '/register', name: 'Register', component: Register },
   { path: '/onboarding', name: 'Onboarding', component: Onboarding, meta: { requiresAuth: true } },
   { path: '/onboard/:code', name: 'TenantOnboard', component: TenantOnboardForm }, // 公開填表（免登入）
@@ -83,6 +85,7 @@ const routes = [
       { path: 'support', name: 'LandlordSupport', component: () => import('../views/PlatformSupport.vue') },
       { path: 'messages', name: 'LandlordMessages', component: LandlordMessages },
       { path: 'rooms', name: 'RoomManagement', component: RoomManagement },
+      { path: 'smarttag', name: 'SmartTagManagement', component: () => import('../views/landlord/SmartTagManagement.vue') },
       { path: 'tenants', name: 'TenantList', component: TenantList },
       { path: 'announcements', name: 'LandlordAnnouncements', component: LandlordAnnouncements },
       { path: 'financials', name: 'Financials', component: Financials },
@@ -219,6 +222,10 @@ router.beforeEach(async (to, _from, next) => {
   if (to.name === 'RoomExplore' || to.name === 'LandlordProfile') return next();
   const isAuthPage = ['Identity', 'Login', 'Register', 'AdminLogin'].includes(to.name as string);
   if (isAuthenticated && isAuthPage) {
+    if (to.name === 'Login' && to.query.smarttag === '1') {
+      const destination = takeSmartTag();
+      if (destination) return next(destination);
+    }
     const userRole = authStore.userProfile?.role;
     if (userRole === 'landlord') return next({ name: 'LandlordDashboard' });
     if (userRole === 'tenant') return next({ name: 'TenantDashboard' });

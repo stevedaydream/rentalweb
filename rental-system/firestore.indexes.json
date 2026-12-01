@@ -242,5 +242,9 @@
       ]
     }
   ],
-  "fieldOverrides": []
+  "fieldOverrides": [
+    { "collectionGroup": "smarttag_assets", "fieldPath": "photo", "indexes": [] },
+    { "collectionGroup": "smarttag_private_guides", "fieldPath": "password", "indexes": [] },
+    { "collectionGroup": "smarttag_bindings", "fieldPath": "tokenHash", "indexes": [] }
+  ]
 }

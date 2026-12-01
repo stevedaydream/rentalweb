@@ -5,7 +5,11 @@
       <div>
         <ServicePageHeading role="landlord" title="房源管理" description="管理您的所有出租物業與房間狀態" />
       </div>
-      <div v-if="activeTab === 'rooms'" class="flex gap-3">
+      <div v-if="activeTab === 'rooms'" class="flex flex-wrap gap-3">
+        <RouterLink v-if="smartTagEnabled" :to="{ name: 'SmartTagManagement' }"
+          class="px-4 py-2 border border-gold-400 text-gold-700 dark:text-gold-300 rounded-lg text-sm font-medium">
+          數位門牌與設備
+        </RouterLink>
         <button
           @click="showWizard = true"
           class="px-4 py-2 border border-gold-400 text-gold-700 dark:text-gold-300 rounded-lg hover:bg-gold-50 dark:hover:bg-gold-900/20 transition-colors text-sm font-medium flex items-center"
@@ -777,6 +781,7 @@ import ServicePageHeading from '../../components/ServicePageHeading.vue';
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue';
 import { storage } from '../../firebase/config';
 import { useAuthStore } from '../../stores/auth';
+import { smartTag } from '../../services/smartTag';
 import { useToastStore } from '../../stores/toast';
 import { useRoute } from 'vue-router';
 import type { ManagedRoom as Room, RoomLeaseContract, Property } from '../../types';
@@ -797,6 +802,15 @@ import { ref as storageRef, uploadBytes, getDownloadURL } from 'firebase/storage
 
 // --- State ---
 const authStore = useAuthStore();
+const smartTagEnabled = ref(false);
+onMounted(async () => {
+  if (authStore.userProfile?.role !== 'landlord') return;
+  try {
+    smartTagEnabled.value = (await smartTag<{ enabled: boolean }>('status')).enabled;
+  } catch {
+    smartTagEnabled.value = false;
+  }
+});
 const toast = useToastStore();
 const route = useRoute();
 const sourceRooms = ref<Room[]>([]);

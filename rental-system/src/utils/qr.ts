@@ -12,9 +12,6 @@ const ERROR_CORRECTION = 'M' as const
 /** 每格像素；太小手機不容易對焦 */
 const CELL_SIZE = 6
 
-/** 外框留白格數；低於 4 格部分掃描器會讀不到 */
-const MARGIN = 4
-
 /** 產生可直接放進 <img src> 的 data URL */
 export const toQrDataUrl = (text: string): string => {
   if (!text) return ''
@@ -22,5 +19,6 @@ export const toQrDataUrl = (text: string): string => {
   const qr = qrcode(0, ERROR_CORRECTION)
   qr.addData(text)
   qr.make()
-  return qr.createDataURL(CELL_SIZE, MARGIN)
+  // 套件預設保留四格靜區；第二個參數的單位是像素。
+  return qr.createDataURL(CELL_SIZE)
 }

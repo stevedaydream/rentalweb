@@ -52,6 +52,9 @@ exports.platformNotificationCreated = onDocumentCreated({ document: 'platform_no
 exports.adminLifecycle = rawOnCall({ region: 'asia-east1', timeoutSeconds: 540 }, request => require('./admin/lifecycle.cjs').handleLifecycle(getFirestore(), getAuth(), getStorage().bucket(), request));
 exports.adminTenantAccount = rawOnCall({ region: 'asia-east1' }, request => require('./admin/accounts.cjs').handleTenantAccount(getFirestore(), getAuth(), request));
 
+exports.smartTag = onCall({ region: 'asia-east1', maxInstances: 5 }, request =>
+  require('./smarttag.cjs').handleSmartTag(getFirestore(), request));
+
 // --- 輔助函式 ---
 exports.promotePendingRenewal = onCall({ region: 'asia-east1' }, request =>
   handlePromoteRenewal(getFirestore(), FieldValue, request));
