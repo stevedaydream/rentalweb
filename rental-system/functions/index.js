@@ -20,6 +20,7 @@ const { promoteRenewal, handlePromoteRenewal } = require('./renewal/service.cjs'
 const { SITE_URL, contextFor, menuMessage, cardMessage, decorateMessages, billMessage, richMenuAreas, richMenuHtml, RICH_MENU_W, RICH_MENU_H } = require('./line/presentation.cjs');
 const { syncRoleMenu, installMenus } = require('./line/menus.cjs');
 const { resolveIdentity, bindingMatches } = require('./line/identity.cjs');
+const { garbageReply } = require('./line/garbage.cjs');
 const platform = require('./admin/service.cjs');
 const platformSupport = require('./admin/support.cjs');
 function onCall(options, handler) {
@@ -833,6 +834,14 @@ exports.lineWebhook = onRequest(
     const BINDING_CODE_RE = /^[0-9]{6}$/;
 
     for (const event of events) {
+      if (event.type === 'message' && event.source?.type === 'user' && event.replyToken &&
+          ['text', 'location'].includes(event.message?.type)) {
+        const response = await garbageReply(event.message);
+        if (response) {
+          await client.replyMessage({ replyToken: event.replyToken, messages: [response] });
+          continue;
+        }
+      }
       if (event.type !== 'follow' && (event.type !== 'message' || event.message?.type !== 'text')) continue;
 
       const lineUserId = event.source?.userId;

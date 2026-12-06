@@ -3,6 +3,40 @@ const assert = require('node:assert/strict');
 const { MENUS, contextFor, quickReplyFor, menuMessage, cardMessage, decorateMessages, billMessage, richMenuAreas, richMenuHtml } = require('./presentation.cjs');
 const { installMenus, syncRoleMenu } = require('./menus.cjs');
 const { resolveIdentity, bindingMatches } = require('./identity.cjs');
+const { garbageReply } = require('./garbage.cjs');
+
+test('垃圾車依分享位置顯示附近班表與同路線的近期 GPS', async () => {
+  const now = Date.parse('2026-12-06T09:00:00Z');
+  const message = { type: 'location', latitude: 25.0138, longitude: 121.4648, address: '不傳送原始地址' };
+  const points = [{ city: '新北市', district: '板橋區', village: '深丘里', location: '中山路一段', route: '下午線', vehicleKey: 'A03', arrivalTime: '16:30', distanceMeters: 125, schedule: { garbage: [1, 4] } }];
+  const trucks = [
+    { key: 'A03', car: 'STALE', time: '2026-12-06T16:40:00+08:00', lat: 25.01, lng: 121.47 },
+    { key: 'A04', car: 'OTHER', time: '2026-12-06T16:59:00+08:00', lat: 25.01, lng: 121.47 },
+    { key: 'A03', car: 'ABC-1234', time: '2026-12-06T16:58:00+08:00', lat: 25.01, lng: 121.47, location: '民生路' },
+  ];
+  const response = await garbageReply(message, async (url, options) => {
+    if (url.endsWith('/mcp')) {
+      assert.deepEqual(JSON.parse(options.body).params.arguments, { lat: 25.014, lng: 121.465, radiusMeters: 800, limit: 3 });
+      return new Response(`event: message\ndata: ${JSON.stringify({ id: 1, result: { structuredContent: { points } } })}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+    }
+    assert.ok(url.endsWith('/live/new-taipei'));
+    return Response.json({ trucks });
+  }, now);
+  assert.match(response.text, /板橋區深丘里 中山路一段/);
+  assert.match(response.text, /表定 16:30｜週一、四/);
+  assert.match(response.text, /ABC-1234｜民生路｜16:58:00/);
+  assert.doesNotMatch(response.text, /STALE|OTHER/);
+  assert.ok(response.quickReply.items.some(item => item.action.uri?.includes('query=25.01,121.47')));
+});
+
+test('垃圾車提供定位與官方查詢入口，普通對話維持原有路由', async () => {
+  assert.equal(await garbageReply({ type: 'text', text: '請問垃圾車什麼時候到' }), null);
+  const prompt = await garbageReply({ type: 'text', text: '垃圾車' });
+  assert.equal(prompt.quickReply.items[0].action.type, 'location');
+  const fallback = await garbageReply({ type: 'location', latitude: 25, longitude: 121 }, async () => Response.json({}, { status: 502 }));
+  assert.match(fallback.text, /無法取得/);
+  assert.ok(fallback.quickReply.items.some(item => item.action.uri?.includes('ddsPageID=ROUTE&')));
+});
 
 test('角色判斷只接受同房東的租客，房東本人優先', () => {
   const config = { landlordId: 'owner', ownerLineUserId: 'line-owner' };
