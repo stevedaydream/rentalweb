@@ -21,6 +21,7 @@ const { SITE_URL, contextFor, menuMessage, cardMessage, decorateMessages, billMe
 const { syncRoleMenu, installMenus } = require('./line/menus.cjs');
 const { resolveIdentity, bindingMatches } = require('./line/identity.cjs');
 const { garbageReply } = require('./line/garbage.cjs');
+const landlordLine = require('./line/landlord.cjs');
 const platform = require('./admin/service.cjs');
 const platformSupport = require('./admin/support.cjs');
 function onCall(options, handler) {
@@ -49,6 +50,8 @@ if (!getApps().length) {
 exports.adminOperations = rawOnCall({ region: 'asia-east1', timeoutSeconds: 300 }, request => platform.handleAdmin(getFirestore(), getAuth(), request));
 exports.platformSupport = rawOnCall({ region: 'asia-east1' }, request => platformSupport.handleSupport(getFirestore(), request));
 exports.platformLineWebhook = onRequest({ region: 'asia-east1', cors: false, invoker: 'public' }, (req, res) => platformSupport.platformWebhook(getFirestore(), line, req, res));
+exports.landlordLineBinding = onCall({ region: 'asia-east1' }, request => landlordLine.manage(getFirestore(), request));
+exports.landlordLineWebhook = onRequest({ region: 'asia-east1', cors: false, invoker: 'public' }, (req, res) => landlordLine.webhook(getFirestore(), line, req, res, handleLandlordCommand, () => menuMessage('landlord')));
 exports.platformNotificationCreated = onDocumentCreated({ document: 'platform_notifications/{notificationId}', region: 'asia-east1', retry: true }, event => platformSupport.deliver(getFirestore(), line, event.params.notificationId));
 exports.adminLifecycle = rawOnCall({ region: 'asia-east1', timeoutSeconds: 540 }, request => require('./admin/lifecycle.cjs').handleLifecycle(getFirestore(), getAuth(), getStorage().bucket(), request));
 exports.adminTenantAccount = rawOnCall({ region: 'asia-east1' }, request => require('./admin/accounts.cjs').handleTenantAccount(getFirestore(), getAuth(), request));
@@ -830,6 +833,9 @@ exports.lineWebhook = onRequest(
       return res.json({ status: 'paused' });
     }
     logger.info(`LINE webhook: ${events.length} event(s) received`);
+    const sharedLandlordChannel = await landlordLine.config(db);
+    const formerOwnerLineUserId = sharedLandlordChannel ? config.ownerLineUserId : null;
+    if (sharedLandlordChannel) config.ownerLineUserId = null;
 
     const BINDING_CODE_RE = /^[0-9]{6}$/;
 
@@ -848,6 +854,14 @@ exports.lineWebhook = onRequest(
       if (!lineUserId) continue;
 
       const messageText = event.message?.text?.trim() || '';
+      if (sharedLandlordChannel && (formerOwnerLineUserId === lineUserId || landlordLine.isBindingCode(messageText))) {
+        if (formerOwnerLineUserId === lineUserId) {
+          await syncRoleMenu(client, config, lineUserId, 'unbound')
+            .catch(error => logger.warn('舊房東選單切換失敗', { error: error.message }));
+        }
+        await client.replyMessage({ replyToken: event.replyToken, messages: [{ type: 'text', text: `房東功能已移至平台房東管理頻道 ${sharedLandlordChannel.botId}。請至系統設定取得綁定碼。` }] });
+        continue;
+      }
       const usersSnap = await db.collection('users').where('lineUserId', '==', lineUserId).get();
       const identity = resolveIdentity(config, lineUserId, usersSnap.docs.map(doc => ({ ...doc.data(), id: doc.id })));
       await syncRoleMenu(client, config, lineUserId, identity.role)
@@ -879,6 +893,10 @@ exports.lineWebhook = onRequest(
         }
 
         const bindingData = bindingSnap.data();
+        if (sharedLandlordChannel && bindingData.type === 'landlord') {
+          await client.replyMessage({ replyToken: event.replyToken, messages: [{ type: 'text', text: '請到房東系統設定取得新的綁定碼，並傳送到平台房東管理頻道。' }] });
+          continue;
+        }
         const bindingUser = bindingData.type === 'landlord' ? null : (await db.collection('users').doc(bindingData.uid).get()).data();
         if (!bindingMatches(config, bindingData, bindingUser)) {
           await client.replyMessage({ replyToken: event.replyToken, messages: [cardMessage('無法綁定\n此綁定碼不屬於這位房東，請確認您加入的是正確的 LINE 帳號。', 'unbound')] });
@@ -1025,7 +1043,7 @@ exports.setupLineRichMenu = onCall(
     const tenants = await db.collection('users').where('landlordId', '==', landlordId).get();
     const users = tenants.docs.filter(doc => doc.data().role === 'tenant' && doc.data().lineUserId)
       .map(doc => ({ id: doc.data().lineUserId, role: 'tenant' }));
-    if (config.ownerLineUserId) users.push({ id: config.ownerLineUserId, role: 'landlord' });
+    if (config.ownerLineUserId && !await landlordLine.config(db)) users.push({ id: config.ownerLineUserId, role: 'landlord' });
     const result = await installMenus({ client, blobClient, render: renderRichMenuImage, name: menuName,
       chatBarText: String(request.data?.chatBarText || '租賃管家服務').slice(0, 14), previous, users,
       save: ids => db.collection('line_configs').doc(landlordId).set({
@@ -1384,8 +1402,14 @@ exports.scheduledReminderDaily = onSchedule(
     }
 
     // 取得所有已設定 LINE Bot 的房東
+    const sharedLandlordChannel = await landlordLine.config(db);
     const configsSnap = await db.collection('line_configs').get();
-    if (configsSnap.empty) {
+    const configuredLandlords = new Map(configsSnap.docs.map(doc => [doc.id, doc.data()]));
+    if (sharedLandlordChannel) {
+      const ownerBindings = await db.collection('platform_landlord_line_bindings').listDocuments();
+      for (const ref of ownerBindings) if (!configuredLandlords.has(ref.id)) configuredLandlords.set(ref.id, {});
+    }
+    if (!configuredLandlords.size) {
       logger.info('scheduledReminderDaily: no landlords configured');
       return;
     }
@@ -1402,25 +1426,21 @@ exports.scheduledReminderDaily = onSchedule(
       await client.pushMessage({ to: ud.lineUserId, messages: [cardMessage(text, 'tenant')] });
     };
 
-    for (const configDoc of configsSnap.docs) {
-      const landlordId = configDoc.id;
+    for (const [landlordId, configData] of configuredLandlords) {
       if (await platform.isPaused(db, landlordId)) continue;
-      const configData = configDoc.data();
-      if (!configData.channelAccessToken) continue;
-
-      const client = new line.messagingApi.MessagingApiClient({
+      const client = configData.channelAccessToken ? new line.messagingApi.MessagingApiClient({
         channelAccessToken: configData.channelAccessToken,
-      });
+      }) : null;
 
       // ── 帳單：3 天後到期 ──────────────────────────────────
-      const billsSnap = await db.collection('bills')
+      const billsSnap = client && await db.collection('bills')
         .where('landlordId', '==', landlordId)
         .where('dueDate', '==', due3)
         .where('status', 'in', ['pending', 'overdue'])
         .where('type', '==', 'income')
         .get();
 
-      for (const doc of billsSnap.docs) {
+      for (const doc of billsSnap?.docs || []) {
         const bill = doc.data();
         if (!bill.tenantId) continue;
         const userSnap = await db.collection('users').doc(bill.tenantId).get();
@@ -1447,6 +1467,7 @@ exports.scheduledReminderDaily = onSchedule(
 
       // ── 合約提醒共用查詢函式 ──────────────────────────────
       const sendContractReminder = async (expiryDate, dayLabel, setRenewalPending) => {
+        if (!client) return;
         const snap = await db.collection('contracts')
           .where('landlordId', '==', landlordId)
           .where('endDate', '==', expiryDate)
@@ -1497,11 +1518,12 @@ exports.scheduledReminderDaily = onSchedule(
       await sendContractReminder(expiry30, '30 天', false);
 
       // ── 房東端：稅費與火險 ────────────────────────────────
-      const ownerLineUserId = configData.ownerLineUserId;
-      if (ownerLineUserId) {
+      const ownerTarget = await landlordLine.target(db, landlordId, sharedLandlordChannel, configData);
+      if (ownerTarget) {
+        const ownerClient = new line.messagingApi.MessagingApiClient({ channelAccessToken: ownerTarget.channelAccessToken });
         const pushToOwner = async (text, label) => {
           try {
-            await client.pushMessage({ to: ownerLineUserId, messages: [cardMessage(text, 'landlord')] });
+            await ownerClient.pushMessage({ to: ownerTarget.lineUserId, messages: [cardMessage(text, 'landlord')] });
             totalOwnerNotices++;
           } catch (e) {
             logger.warn('scheduledReminderDaily: owner push failed', { landlordId, label, error: e.message });
@@ -2286,15 +2308,17 @@ exports.submitContractSignature = onCall({ region: 'asia-east1' }, async (reques
   await saveTenantSignature(db, FieldValue, { linkRef, contractRef, serviceStateRef: db.collection('platform_accounts').doc(c.landlordUid) }, { signature, tenantDetails });
 
   try {
-    const config = await getLineConfig(c.landlordUid);
-    if (config.ownerLineUserId) {
-      const client = new line.messagingApi.MessagingApiClient({ channelAccessToken: config.channelAccessToken });
+    const channel = await landlordLine.config(db);
+    const legacy = channel ? null : await getLineConfig(c.landlordUid);
+    const ownerTarget = await landlordLine.target(db, c.landlordUid, channel, legacy);
+    if (ownerTarget) {
+      const client = new line.messagingApi.MessagingApiClient({ channelAccessToken: ownerTarget.channelAccessToken });
       const text =
         `✍️ 租客已完成合約簽名\n━━━━━━━━━━\n` +
         `${c.tenant || '租客'}${c.roomNo ? `（${c.roomNo}）` : ''}\n` +
         `租期：${c.startDate || ''} ~ ${c.endDate || ''}\n` +
         `━━━━━━━━━━\n請至「電子合約 → 合約記錄」核對並簽名，合約才會正式生效。`;
-      await client.pushMessage({ to: config.ownerLineUserId, messages: [cardMessage(text, 'landlord')] });
+      await client.pushMessage({ to: ownerTarget.lineUserId, messages: [cardMessage(text, 'landlord')] });
     }
   } catch (e) {
     logger.warn('submitContractSignature: LINE notify failed', { contractId: contractRef.id, error: e.message });

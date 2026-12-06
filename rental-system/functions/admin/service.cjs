@@ -671,7 +671,8 @@ async function handleAdmin(db, auth, request) {
       }
     }
     case 'lineConfig': {
-      const config = (await db.collection('platform_private').doc('line').get()).data() || {}
+      const key = request.data.channel === 'landlord' ? 'landlordLine' : 'line'
+      const config = (await db.collection('platform_private').doc(key).get()).data() || {}
       return {
         botId: config.botId || '',
         configured: !!config.channelAccessToken && !!config.channelSecret,
@@ -679,6 +680,7 @@ async function handleAdmin(db, auth, request) {
     }
     case 'saveLineConfig': {
       const { botId, channelSecret, channelAccessToken, operationId, reason } = request.data
+      const key = request.data.channel === 'landlord' ? 'landlordLine' : 'line'
       assertReason(reason)
       if (
         !id(operationId) ||
@@ -693,16 +695,20 @@ async function handleAdmin(db, auth, request) {
       )
         fail('請填寫完整 Bot 設定', 'invalid-argument')
       await db.runTransaction(async (tx) => {
-        const ref = db.collection('platform_private').doc('line')
-        const [previous, current] = await Promise.all([
+        const ref = db.collection('platform_private').doc(key)
+        const [previous, current, other] = await Promise.all([
           tx.get(db.collection('admin_audit').doc(operationId)),
           tx.get(ref),
+          tx.get(db.collection('platform_private').doc(key === 'line' ? 'landlordLine' : 'line')),
         ])
-        const payloadHash = hash({ botId, channelSecret, channelAccessToken, reason })
+        const payloadHash = hash({ botId, channelSecret, channelAccessToken, reason, ...(key === 'landlordLine' ? { key } : {}) })
         if (previous.exists) {
           if (previous.data().payloadHash !== payloadHash) fail('操作識別碼已使用')
           return
         }
+        const otherBot = other.data()
+        if (otherBot?.botId === botId || otherBot?.channelSecret === channelSecret || otherBot?.channelAccessToken === channelAccessToken)
+          fail('房東管理與平台客服需要各自的 LINE 官方帳號', 'invalid-argument')
         tx.set(ref, {
           botId,
           channelSecret,
@@ -712,7 +718,7 @@ async function handleAdmin(db, auth, request) {
         audit(tx, db, request, {
           payloadHash,
           kind: 'platform_private',
-          key: 'line',
+          key,
           action: 'configure',
           before: {
             botId: current.data()?.botId || '',

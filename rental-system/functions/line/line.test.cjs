@@ -4,6 +4,36 @@ const { MENUS, contextFor, quickReplyFor, menuMessage, cardMessage, decorateMess
 const { installMenus, syncRoleMenu } = require('./menus.cjs');
 const { resolveIdentity, bindingMatches } = require('./identity.cjs');
 const { garbageReply } = require('./garbage.cjs');
+const landlordLine = require('./landlord.cjs');
+
+test('共用房東頻道只以伺服端綁定識別房東，群組訊息不執行指令', async () => {
+  const doc = data => ({ get: async () => ({ data: () => data, id: 'owner-a' }) });
+  const channel = { botId: '@owners', channelAccessToken: 'owner-token', channelSecret: 'owner-secret' };
+  const db = { collection(name) {
+    if (name === 'platform_private') return { doc: () => doc(channel) };
+    if (name === 'platform_accounts') return { doc: () => doc({}) };
+    if (name === 'users') return { doc: uid => doc(uid === 'owner-a' ? { role: 'landlord' } : {}) };
+    assert.equal(name, 'platform_landlord_line_bindings');
+    return { where: (_field, _op, value) => ({ limit: () => ({ get: async () => value === 'bound' ? { size: 1, docs: [{ id: 'owner-a' }] } : { size: 0, docs: [] } }) }) };
+  } };
+  const replies = [];
+  const line = {
+    validateSignature: (_body, secret, signature) => secret === 'owner-secret' && signature === 'valid',
+    messagingApi: { MessagingApiClient: class { async replyMessage(msg) { replies.push(msg); } } },
+  };
+  const event = (type, userId) => ({ type: 'message', source: { type, userId }, replyToken: userId, message: { type: 'text', text: '欠費 owner-b' } });
+  const req = { method: 'POST', headers: { 'x-line-signature': 'invalid' }, body: { events: [event('user', 'bound'), event('group', 'bound'), event('user', 'unbound')] } };
+  const res = { json: value => value, sendStatus: status => status };
+  const commands = [];
+  const command = async (text, config) => commands.push({ text, landlordId: config.landlordId });
+  assert.equal(await landlordLine.webhook(db, line, req, res, command), 401);
+  assert.equal(commands.length, 0);
+  req.headers['x-line-signature'] = 'valid';
+  assert.deepEqual(await landlordLine.webhook(db, line, req, res, command), { ok: true });
+  assert.deepEqual(commands, [{ text: '欠費 owner-b', landlordId: 'owner-a' }]);
+  assert.equal(replies.length, 1);
+  assert.match(replies[0].messages[0].text, /取得房東管理頻道綁定碼/);
+});
 
 test('垃圾車依分享位置顯示附近班表與同路線的近期 GPS', async () => {
   const now = Date.parse('2026-12-06T09:00:00Z');
