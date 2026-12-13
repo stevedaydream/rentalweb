@@ -296,6 +296,10 @@
                 <span>－ 水費</span>
                 <span>NT$ {{ (waterAmount || 0).toLocaleString() }}</span>
               </div>
+              <p v-if="agreementDeduction" class="text-sm text-text-secondary-light dark:text-text-secondary-dark">
+                提前 {{ agreementDeduction.days }} 天，按各月實際天數計算。
+                上限為原約定一個月押金 NT$ {{ agreementDeduction.monthlyDeposit.toLocaleString() }}，並以已收押金為限。
+              </p>
               <div v-for="(d, di) in effectiveDeductions" :key="di"
                 class="flex justify-between text-red-600 dark:text-red-400">
                 <span>－ {{ d.label || '扣款' }}</span>
@@ -305,11 +309,11 @@
                 <span>應退金額</span>
                 <span class="text-gold-700 dark:text-gold-300">NT$ {{ computedRefund.toLocaleString() }}</span>
               </div>
-              <label class="flex items-center gap-2 text-xs text-text-secondary-light cursor-pointer pt-1">
+              <label v-if="!agreementDeduction" class="flex items-center gap-2 text-xs text-text-secondary-light cursor-pointer pt-1">
                 <input type="checkbox" v-model="overrideRefund" class="rounded" />
                 手動調整退還金額
               </label>
-              <input v-if="overrideRefund" v-model.number="depositRefundOverride" type="number" min="0" class="form-input" />
+              <input v-if="overrideRefund && !agreementDeduction" v-model.number="depositRefundOverride" type="number" min="0" class="form-input" />
             </div>
           </template>
 
@@ -471,7 +475,7 @@ import { ref, computed, onMounted } from 'vue';
 import { db } from '../firebase/config';
 import { useToastStore } from '../stores/toast';
 import {
-  collection, query, where, getDocs, getDoc, addDoc, updateDoc,
+  collection, query, where, getDocs, getDoc, runTransaction,
   doc, serverTimestamp, orderBy, limit, arrayUnion,
 } from 'firebase/firestore';
 import { outstandingOf, type PayableBill } from '../utils/financials/payments';
@@ -487,7 +491,10 @@ import { suggestedRatio, effectiveCondition, composeNote } from '../utils/inspec
 import { latestSignedMoveOut, stampPhotoCleanup } from '../services/inspectionService';
 import Signature from './Signature.vue';
 import { loadLandlordSignature, BLANK_PIXEL } from '../utils/signature';
-import { agreedMoveOutDate, type EarlyMoveOut } from '../utils/meter/billing';
+import { agreedMoveOutDate, validDate, type EarlyMoveOut } from '../utils/meter/billing';
+import {
+  agreedMoveOutDeduction, matchesAgreedMoveOutDeduction, moveOutDepositTotal, moveOutRefund, paidMoveOutDeposits,
+} from '../../functions/billing/moveout.mjs';
 
 interface Tenant {
   id: string;
@@ -498,6 +505,8 @@ interface Tenant {
   leaseEnd?: string;
   rent?: number;
   contractId?: string;
+  depositMonths?: number;
+  roomId?: string;
   earlyMoveOut?: EarlyMoveOut;
   uid?: string;
   moveInInspection?: { inspectedAt?: any; items?: InspectionItem[] };
@@ -539,8 +548,10 @@ const unpaidBillAmount = ref(0);
 const creditBalance = computed(() => Math.max(0, Math.round(Number(props.tenant.credit) || 0)));
 
 // ── Step 2: Deposits ──
-const paidDeposits = ref<DepositItem[]>([]);
-const totalDepositPaid = computed(() => paidDeposits.value.reduce((s, d) => s + d.amount, 0));
+const contractDeposits = ref<DepositItem[]>([]);
+const contractDepositMonths = ref<number>();
+const paidDeposits = computed(() => paidMoveOutDeposits(contractDeposits.value));
+const totalDepositPaid = computed(() => moveOutDepositTotal(contractDeposits.value));
 
 // ── Step 2: Electricity ──
 const lastMeterReading = ref<number | null>(null);
@@ -639,26 +650,29 @@ const damagedCount = computed(() => moveOutItems.value.filter(it => it.moveOutCo
 const waterAmount = ref(0);
 const deductions = ref<{ label: string; amount: number }[]>([]);
 const addDeduction = () => deductions.value.push({ label: '', amount: 0 });
-// 手動扣款 + 物品賠償（自動一筆），供結算、結清單、存檔共用
+const agreementDeduction = computed(() => agreedMoveOutDeduction(
+  props.tenant, moveOutDate.value, contractDeposits.value, contractDepositMonths.value ?? props.tenant.depositMonths,
+));
 const effectiveDeductions = computed(() => {
   const base = deductions.value.filter(d => (d.amount || 0) > 0);
-  return damageTotal.value > 0 ? [...base, { label: '物品賠償', amount: damageTotal.value }] : base;
+  if (damageTotal.value > 0) base.push({ label: '物品賠償', amount: damageTotal.value });
+  return agreementDeduction.value ? [agreementDeduction.value, ...base] : base;
 });
-const totalDeductions = computed(() => effectiveDeductions.value.reduce((s, d) => s + (d.amount || 0), 0));
 
 // ── Step 2: Refund ──
 const computedRefund = computed(() =>
-  Math.max(0, totalDepositPaid.value + creditBalance.value - effectiveElecAmount.value - (waterAmount.value || 0) - totalDeductions.value)
+  moveOutRefund(totalDepositPaid.value, creditBalance.value, effectiveElecAmount.value, waterAmount.value || 0, effectiveDeductions.value)
 );
 const overrideRefund = ref(false);
 const depositRefundOverride = ref(0);
 const finalRefundAmount = computed(() =>
-  overrideRefund.value ? (depositRefundOverride.value || 0) : computedRefund.value
+  overrideRefund.value && !agreementDeduction.value ? (depositRefundOverride.value || 0) : computedRefund.value
 );
 
 // ── Step 4 ──
 const notes = ref('');
 const isExecuting = ref(false);
+const operationId = crypto.randomUUID();
 
 // ── 雙方簽名（房東自設定帶入、租客當場簽） ──
 const landlordSignature = ref('');
@@ -709,9 +723,8 @@ const loadDeposits = async () => {
   if (!props.tenant.contractId) return;
   const snap = await getDoc(doc(db, 'contracts', props.tenant.contractId));
   if (!snap.exists()) return;
-  const deps = (snap.data().deposits || []) as DepositItem[];
-  // 首月租金是房租不是押金（已轉預收餘額沖抵），不能當押金退還
-  paidDeposits.value = deps.filter(d => d.status === 'paid' && d.label !== '首月租金');
+  contractDeposits.value = snap.data().deposits || [];
+  contractDepositMonths.value = snap.data().depositMonths;
 };
 
 const loadLastMeterReading = async () => {
@@ -743,8 +756,12 @@ const loadLastMeterReading = async () => {
 
 // ── Navigation ──
 const nextStep = () => {
-  if (step.value === 1 && !moveOutDate.value) {
+  if (step.value === 1 && !validDate(moveOutDate.value)) {
     toast.warning('請選擇退租日期');
+    return;
+  }
+  if (step.value === 1 && props.tenant.leaseStart && moveOutDate.value < props.tenant.leaseStart) {
+    toast.warning('退租日不得早於起租日');
     return;
   }
   step.value++;
@@ -851,12 +868,6 @@ const execute = async () => {
   isExecuting.value = true;
   try {
     const today = new Date().toISOString().split('T')[0] as string;
-    // 退租結清起算兩年後可刪點交原檔；排程仍會自行推算，這裡先落在資料上
-    if (props.adminReason === undefined) void stampPhotoCleanup(
-      props.landlordId, props.tenant.id,
-      new Date(moveOutDate.value || today).getTime(),
-    );
-
     const moveOutPayload = {
       moveOutDate: moveOutDate.value,
       moveOutReason: moveOutReason.value,
@@ -890,101 +901,116 @@ const execute = async () => {
     if (props.adminReason !== undefined) {
       const { adminCall } = await import('../services/adminService');
       await adminCall({ action: 'domain', operation: 'moveout', landlordId: props.landlordId, key: props.tenant.id,
-        version: props.tenant.version, operationId: crypto.randomUUID(), reason: props.adminReason, payload: moveOutPayload });
+        version: props.tenant.version, operationId, reason: props.adminReason, payload: moveOutPayload });
       toast.success(`${props.tenant.name} 退租手續已完成`);
       emit('completed');
       return;
     }
 
-    // 1. Terminate contract
-    if (props.tenant.contractId) {
-      await updateDoc(doc(db, 'contracts', props.tenant.contractId), {
-        status: 'terminated',
-        ...moveOutPayload,
-        terminatedAt: serverTimestamp(),
-      });
-    }
+    const tenant = props.tenant;
+    const tenantRef = doc(db, 'tenants', tenant.id);
+    const contractRef = tenant.contractId ? doc(db, 'contracts', tenant.contractId) : null;
+    const recordRef = doc(db, 'moveOutRecords', operationId);
+    const roomRef = tenant.roomId ? doc(db, 'rooms', tenant.roomId)
+      : (await getDocs(query(collection(db, 'rooms'), where('landlordId', '==', props.landlordId),
+        where('name', '==', tenant.room), limit(1)))).docs[0]?.ref;
 
-    // 2. Update tenant doc: clear lease, mark historical
-    await updateDoc(doc(db, 'tenants', props.tenant.id), {
-      isHistorical: true,
-      room: '',
-      leaseStart: '',
-      leaseEnd: '',
-      rent: 0,
-      contractId: '',
-      ...(creditBalance.value > 0 ? {
-        credit: 0,
-        creditLog: arrayUnion({
-          amount: -creditBalance.value, date: today, note: '退租併入退款', at: new Date().toISOString(),
-        }),
-      } : {}),
-      moveOutSummary: {
-        room: props.tenant.room,
-        leaseStart: props.tenant.leaseStart || '',
-        leaseEnd: props.tenant.leaseEnd || '',
-        moveOutDate: moveOutDate.value,
-        moveOutReason: moveOutReason.value,
-        depositRefund: finalRefundAmount.value,
-        contractId: props.tenant.contractId || '',
-      },
-      updatedAt: serverTimestamp(),
-    });
-
-    // 3. Reset room to vacant, store final meter reading as baseline
-    const roomSnap = await getDocs(query(
-      collection(db, 'rooms'),
-      where('landlordId', '==', props.landlordId),
-      where('name', '==', props.tenant.room),
-    ));
-    if (!roomSnap.empty) {
-      const roomUpdate: Record<string, any> = {
-        status: 'vacant',
-        tenantName: '',
-        leaseEnd: '',
-      };
-      if (finalMeterReading.value !== null) {
-        roomUpdate.lastMeterReading = finalMeterReading.value;
-        roomUpdate.lastMeterDate = moveOutDate.value;
+    await runTransaction(db, async tx => {
+      const current = (await tx.get(tenantRef)).data();
+      if (current?.isHistorical && current.moveOutSummary?.operationId === operationId) return;
+      const lease = contractRef ? (await tx.get(contractRef)).data() : undefined;
+      const room = roomRef ? (await tx.get(roomRef)).data() : undefined;
+      if (!current || current.isHistorical || current.landlordId !== props.landlordId
+        || (current.contractId || '') !== (tenant.contractId || '')
+        || current.room !== tenant.room || current.roomId !== tenant.roomId
+        || current.leaseStart !== tenant.leaseStart || current.leaseEnd !== tenant.leaseEnd
+        || agreedMoveOutDate(current) !== agreedDate
+        || (contractRef && (!lease || lease.landlordId !== props.landlordId || lease.status !== 'active'))) {
+        throw new Error('租約資料已變動，請重新開啟退租結算');
       }
-      await updateDoc(roomSnap.docs[0]!.ref, roomUpdate);
-    }
+      const deposits = lease?.deposits || [];
+      const expected = agreedMoveOutDeduction(current, moveOutPayload.moveOutDate, deposits,
+        lease?.depositMonths ?? current.depositMonths);
+      if (moveOutPayload.depositPaid !== moveOutDepositTotal(deposits)
+        || moveOutPayload.creditRefund !== Math.max(0, Math.round(Number(current.credit) || 0))
+        || !matchesAgreedMoveOutDeduction(moveOutPayload.deductions, expected)) {
+        throw new Error('押金或預收已變動，請重新開啟退租結算');
+      }
 
-    // 4. Create deposit refund bill (expense)
-    if (finalRefundAmount.value > 0) {
-      await addDoc(collection(db, 'bills'), {
+      if (contractRef) {
+        tx.update(contractRef, { status: 'terminated', ...moveOutPayload, terminatedAt: serverTimestamp() });
+      }
+      tx.update(tenantRef, {
+        isHistorical: true,
+        room: '',
+        leaseStart: '',
+        leaseEnd: '',
+        rent: 0,
+        contractId: '',
+        ...(moveOutPayload.creditRefund > 0 ? {
+          credit: 0,
+          creditLog: arrayUnion({
+            amount: -moveOutPayload.creditRefund, date: today, note: '退租併入退款', at: new Date().toISOString(),
+          }),
+        } : {}),
+        moveOutSummary: {
+          room: tenant.room,
+          leaseStart: tenant.leaseStart || '',
+          leaseEnd: tenant.leaseEnd || '',
+          moveOutDate: moveOutPayload.moveOutDate,
+          moveOutReason: moveOutPayload.moveOutReason,
+          depositRefund: moveOutPayload.depositRefund,
+          contractId: tenant.contractId || '',
+          operationId,
+        },
+        updatedAt: serverTimestamp(),
+      });
+      if (roomRef && room?.landlordId === props.landlordId) {
+        tx.update(roomRef, {
+          status: 'vacant',
+          tenantName: '',
+          leaseEnd: '',
+          ...(moveOutPayload.finalMeterReading === null ? {} : {
+            lastMeterReading: moveOutPayload.finalMeterReading, lastMeterDate: moveOutPayload.moveOutDate,
+          }),
+        });
+      }
+      if (moveOutPayload.depositRefund > 0) {
+        tx.set(doc(db, 'bills', operationId), {
+          landlordId: props.landlordId,
+          tenantId: tenant.uid || null,
+          relatedTenantDocId: tenant.id,
+          relatedContractId: tenant.contractId || null,
+          date: today,
+          type: 'expense',
+          category: '押金退還',
+          description: `${tenant.name} 退租押金退還`,
+          amount: moveOutPayload.depositRefund,
+          status: 'completed',
+          createdAt: serverTimestamp(),
+        });
+      }
+      tx.set(recordRef, {
         landlordId: props.landlordId,
-        tenantId: props.tenant.uid || null,
-        relatedTenantDocId: props.tenant.id,
-        relatedContractId: props.tenant.contractId || null,
-        date: today,
-        type: 'expense',
-        category: '押金退還',
-        description: `${props.tenant.name} 退租押金退還`,
-        amount: finalRefundAmount.value,
-        status: 'completed',
+        tenantDocId: tenant.id,
+        contractId: tenant.contractId || null,
+        tenantName: tenant.name,
+        room: tenant.room,
+        leaseStart: tenant.leaseStart || '',
+        leaseEnd: tenant.leaseEnd || '',
+        ...moveOutPayload,
         createdAt: serverTimestamp(),
       });
-    }
-
-    // 5. Create moveOutRecord (permanent summary)
-    await addDoc(collection(db, 'moveOutRecords'), {
-      landlordId: props.landlordId,
-      tenantDocId: props.tenant.id,
-      contractId: props.tenant.contractId || null,
-      tenantName: props.tenant.name,
-      room: props.tenant.room,
-      leaseStart: props.tenant.leaseStart || '',
-      leaseEnd: props.tenant.leaseEnd || '',
-      ...moveOutPayload,
-      createdAt: serverTimestamp(),
     });
+
+    // 退租結清起算兩年後可刪點交原檔，排程會補處理未標記的照片。
+    void stampPhotoCleanup(props.landlordId, tenant.id, Date.parse(moveOutPayload.moveOutDate));
 
     toast.success(`${props.tenant.name} 退租手續已完成`);
     emit('completed');
   } catch (e) {
     console.error('MoveOutWizard execute error:', e);
-    toast.error('退租處理失敗，請稍後再試');
+    toast.error(e instanceof Error ? e.message : '退租處理失敗，請稍後再試');
   } finally {
     isExecuting.value = false;
   }

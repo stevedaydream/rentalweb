@@ -577,3 +577,44 @@ test('退租同步結束租約與房源，押金首月租金不重退', async ()
   assert.equal((await detail('contracts', key)).status, 'terminated')
   assert.equal((await detail('bills', operationId)).amount, 1050)
 })
+
+test('協議提前退租由伺服端核對押金扣款、應退款及重試結果', async () => {
+  const { lid, tid, rid } = await seed()
+  const contractId = randomUUID()
+  const leaseStart = '2026-02-01', leaseEnd = '2027-01-10', moveOutDate = '2026-12-20'
+  await db.doc(`contracts/${contractId}`).set({
+    landlordId: lid, tenantDocId: tid, roomId: rid, status: 'active',
+    startDate: leaseStart, endDate: leaseEnd, rent: 12000,
+    deposits: [
+      { label: '押金（第 1 個月）', amount: 9000, status: 'paid' },
+      { label: '押金（第 2 個月）', amount: 9000, status: 'paid' },
+    ],
+  })
+  await db.doc(`tenants/${tid}`).update({
+    contractId, room: '101', roomId: rid, leaseStart, leaseEnd, credit: 0,
+    earlyMoveOut: { date: moveOutDate, contractId, leaseStart, leaseEnd },
+  })
+  await db.doc(`rooms/${rid}`).update({ status: 'occupied' })
+  const operationId = randomUUID()
+  const request = {
+    action: 'domain', operation: 'moveout', landlordId: lid, key: tid, operationId,
+    version: (await detail('tenants', tid)).version, reason: '測試協議退租',
+    payload: {
+      moveOutDate, moveOutReason: 'early', depositPaid: 18000, creditRefund: 0,
+      electricitySettlement: 500, waterSettlement: 300, finalMeterReading: null,
+      deductions: [
+        { kind: 'agreedEarlyMoveOut', label: '協議提前退租扣款', from: '2026-12-21', to: leaseEnd,
+          days: 21, monthlyDeposit: 9000, amount: 6097 },
+        { label: '財損', amount: 500 },
+      ],
+      depositRefund: 10603,
+    },
+  }
+  await assert.rejects(() => invoke({ ...request, payload: { ...request.payload, depositRefund: 18000 } }), /協議退租扣款或應退金額/)
+  assert.equal((await db.doc(`moveOutRecords/${operationId}`).get()).exists, false)
+  await invoke(request)
+  assert.equal((await invoke(request)).replayed, true)
+  const record = (await db.doc(`moveOutRecords/${operationId}`).get()).data()
+  assert.deepEqual(record.deductions.map(d => d.amount), [6097, 500])
+  assert.equal((await detail('bills', operationId)).amount, 10603)
+})

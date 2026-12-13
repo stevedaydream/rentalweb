@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildPlan, tenantRoom, paidThroughCoverage } from './planner.mjs'
 import { shouldGenerateBill, shouldGenerateRent, publicMeterShare, rentCoverage, rentPeriodDates, proratedRent } from './rules.mjs'
+import { agreedMoveOutDeduction, matchesAgreedMoveOutDeduction, moveOutRefund } from './moveout.mjs'
 
 const renewalFixture = () => {
   const input = fixture()
@@ -167,6 +168,28 @@ test('提前退租時非月繳的末期不足整期會提醒手動結算', () =>
   const plan = buildPlan(input)
   assert.deepEqual(plan.plans, [])
   assert.match(plan.warnings.join(), /超過協議退租日 2026-12-20/)
+})
+
+test('協議退租按各月日數扣原約定押金，財損與水電分開計入退款', () => {
+  const lease = { contractId: 'a', leaseStart: '2025-02-11', leaseEnd: '2026-02-10', rent: 12000,
+    earlyMoveOut: { contractId: 'a', leaseStart: '2025-02-11', leaseEnd: '2026-02-10', date: '2026-01-24' } }
+  const deposits = [
+    { label: '押金（第 1 個月）', amount: 9000, status: 'paid' },
+    { label: '押金（第 2 個月）', amount: 9000, status: 'paid' },
+    { label: '首月租金', amount: 9000, status: 'paid' },
+  ]
+  const actual = agreedMoveOutDeduction(lease, '2026-01-25', deposits, 2)
+  assert.equal(actual.from, '2026-01-26')
+  assert.equal(actual.days, 16)
+  assert.equal(actual.monthlyDeposit, 9000)
+  assert.equal(actual.amount, Math.round(9000 * (6 / 31 + 10 / 28)))
+  assert.equal(moveOutRefund(18000, 0, 500, 100, [actual, { amount: 300 }]), 12144)
+  assert.equal(agreedMoveOutDeduction(lease, '2025-12-01', deposits, 2).amount, 9000)
+  assert.equal(agreedMoveOutDeduction(lease, '2026-02-10', deposits, 2), null)
+  assert.equal(agreedMoveOutDeduction(lease, '2026-01-25', [{ label: '押金', amount: 600, status: 'paid' },
+    { label: '押金（第 1 個月）', amount: 9000, status: 'unpaid' }], 2).amount, 600)
+  assert.equal(matchesAgreedMoveOutDeduction([actual], actual), true)
+  assert.equal(matchesAgreedMoveOutDeduction([actual, actual], actual), false)
 })
 
 test('已接續調租且同一期提前退租時保留舊租金段，只縮短新租金段', () => {
