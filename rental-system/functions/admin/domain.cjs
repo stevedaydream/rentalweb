@@ -16,6 +16,8 @@ async function handleDomain(db, request) {
   const { operation, operationId, landlordId, reason, kind, patch = {} } = request.data
   if (!id(operationId) || !id(landlordId)) fail('操作格式錯誤', 'invalid-argument')
   assertReason(reason)
+  const { agreedMoveOutDeduction, moveOutDepositTotal, moveOutRefund, matchesAgreedMoveOutDeduction } =
+    await import('../billing/moveout.mjs')
   const payloadHash = hash(request.data)
   return db.runTransaction(async (tx) => {
     const [previous, landlord, state] = await Promise.all([
@@ -340,19 +342,26 @@ async function handleDomain(db, request) {
         )
       )
         fail('租客、租約與房源狀態不一致')
-      const deposit = (lease.data().deposits || [])
-        .filter((d) => d.status === 'paid' && d.label !== '首月租金')
-        .reduce((n, d) => n + Number(d.amount || 0), 0)
+      const currentLease = lease.data()
+      const deposits = currentLease.deposits || []
+      const deposit = moveOutDepositTotal(deposits)
       if (p.depositPaid !== deposit || p.creditRefund !== (t.credit || 0))
         fail('押金或預收已變動，請重新預覽退租')
+      const deductions = p.deductions ?? []
+      if (!Array.isArray(deductions) || deductions.some(d => !d || typeof d !== 'object'))
+        fail('扣款格式錯誤')
       for (const value of [
         p.electricitySettlement,
         p.waterSettlement,
         p.depositRefund,
-        ...(p.deductions || []).map((d) => d.amount),
+        ...deductions.map((d) => d.amount),
       ])
         if (!Number.isFinite(value) || value < 0 || value > 100000000) fail('結算金額錯誤')
       if (p.moveOutDate < t.leaseStart) fail('退租日不得早於起租日')
+      const agreedDeduction = agreedMoveOutDeduction(t, p.moveOutDate, deposits, currentLease.depositMonths ?? t.depositMonths)
+      if (!matchesAgreedMoveOutDeduction(deductions, agreedDeduction)
+        || (agreedDeduction && p.depositRefund !== moveOutRefund(deposit, p.creditRefund, p.electricitySettlement, p.waterSettlement, deductions)))
+        fail('協議退租扣款或應退金額已變動，請重新預覽退租')
       if (
         p.finalMeterReading !== null &&
         (!Number.isFinite(p.finalMeterReading) ||

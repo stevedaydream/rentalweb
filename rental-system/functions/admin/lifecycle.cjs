@@ -58,6 +58,7 @@ async function deletionPlan(db, bucket, landlordId) {
     'contract_templates',
     'users',
     'platform_line_bindings',
+    'platform_landlord_line_bindings',
   ]) {
     const snap = await db.collection(kind).doc(landlordId).get()
     if (snap.exists) {
@@ -65,7 +66,7 @@ async function deletionPlan(db, bucket, landlordId) {
       values.push(snap.data())
     }
   }
-  for (const kind of ['line_bindings', 'platform_line_codes'])
+  for (const kind of ['line_bindings', 'platform_line_codes', 'platform_landlord_line_codes'])
     for (const row of await readAll(db.collection(kind).where('uid', '==', landlordId)))
       add(kind, row)
   for (const t of tenantRows)

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import {
   CYCLE_MONTHS, validMonth, validDate, monthEnd, coveragePeriod, leaseIncludesMonth,
   shouldGenerateRent, getBillingAmount, getBillingDescription, rentCoverage,
-  overlapsCoverage, publicMeterShare, rentPeriodDates, proratedRent,
+  overlapsCoverage, publicMeterShare, rentPeriodDates, proratedRent, agreedMoveOutDate,
 } from './rules.mjs'
 import { normalizeWaterSettings, effectiveWaterMode, fixedWaterCharge, fixedWaterDescription } from './water.mjs'
 import { effectiveRentLease, occupancyLease, rentChangeRenewal } from './continuity.mjs'
@@ -81,14 +81,12 @@ export function buildPlan(input) {
 
   for (const tenant of [...tenants].sort((a, b) => a.id.localeCompare(b.id))) {
     if (tenant.isHistorical) continue
-    const rentLease = effectiveRentLease(tenant, contracts, landlordId)
+    const earlyEnd = agreedMoveOutDate(tenant)
+    const effectiveLease = effectiveRentLease(tenant, contracts, landlordId)
+    const rentLease = earlyEnd ? { ...effectiveLease, leaseEnd: earlyEnd } : effectiveLease
     const label = labelOf(tenant)
     if (!roomByTenant.get(tenant.id)) {
       warnings.push(`${label}：未綁定可唯一識別的房間，未出租金`)
-      continue
-    }
-    if (!leaseIncludesMonth(rentLease, month)) {
-      skipped.push(`${label}：本月不在租期內或租期格式無效，未出租金`)
       continue
     }
     const freq = tenant.paymentFrequency || 'monthly'
@@ -106,12 +104,30 @@ export function buildPlan(input) {
       continue
     }
     const cover = coveragePeriod(freq, month)
+    if (earlyEnd && mine.some(b => {
+      const existing = rentCoverage(b)
+      if (!existing || existing.to < cover.from || existing.from > cover.to) return false
+      const periodEnd = existing.from === existing.to ? rentPeriodDates(existing.from, day).to : monthEnd(existing.to)
+      if (!validDate(b.prorated?.to)) return periodEnd > earlyEnd
+      const expectedEnd = earlyEnd < periodEnd ? earlyEnd : periodEnd
+      return b.prorated.to !== expectedEnd
+    })) {
+      warnings.push(`${label}：協議提前退租日為 ${earlyEnd}，既有租金帳單或已繳紀錄可能與應收期間不同，請核對金額與收退款`)
+    }
+    if (!leaseIncludesMonth(rentLease, month)) {
+      skipped.push(`${label}：本月不在租期內或租期格式無效，未出租金`)
+      continue
+    }
     if (mine.some(b => !rentCoverage(b))) {
       warnings.push(`${label}：既有租金單涵蓋期間無效，請先修正`)
       continue
     }
     if (overlapsCoverage(mine, cover)) {
       skipped.push(`${label}：${cover.from}～${cover.to} 與既有租金單重疊，未出租金`)
+      continue
+    }
+    if (earlyEnd && freq !== 'monthly' && monthEnd(cover.to) > earlyEnd) {
+      warnings.push(`${label}：本期租金超過協議退租日 ${earlyEnd}，請手動結算末期租金`)
       continue
     }
     if (rentLease.leaseEnd && cover.to > rentLease.leaseEnd.slice(0, 7)) {
@@ -135,7 +151,7 @@ export function buildPlan(input) {
       const from = validDate(rentLease.leaseStart) && rentLease.leaseStart.slice(0, 7) === month ? rentLease.leaseStart : period.from
       const to = validDate(rentLease.leaseEnd) && rentLease.leaseEnd < period.to ? rentLease.leaseEnd : period.to
       if (to < from) {
-        skipped.push(`${label}：租約於 ${tenant.leaseEnd} 結束，早於本期計費起日 ${from}，未出租金`)
+        skipped.push(`${label}：租約於 ${to} 結束，早於本期計費起日 ${from}，未出租金`)
         continue
       }
       // 調租續約落在本期中間：舊租金算到換約前一日、新租金從換約日起，合併成同一張租金單
@@ -147,7 +163,7 @@ export function buildPlan(input) {
       }
       if (splitHere && !split.missingPreviousRent) {
         const oldFrom = split.oldStart ? from : period.from
-        const newTo = split.newEnd < period.to ? split.newEnd : period.to
+        const newTo = [split.newEnd, period.to, earlyEnd || period.to].sort()[0]
         const parts = [proratedRent(split.oldRent, oldFrom, dayBefore(split.boundary)), proratedRent(split.newRent, split.boundary, newTo)]
         const segments = parts.flatMap(p => p.segments.map(g => ({ ...g, monthlyRent: p.monthlyRent })))
         prorated = {

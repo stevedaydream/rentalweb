@@ -11,6 +11,7 @@ const invalid = message => { throw new HttpsError('failed-precondition', message
 async function promoteRenewal(db, FieldValue, contractId, { auth, today = todayInTaipei() } = {}) {
   if (!validId(contractId)) throw new HttpsError('invalid-argument', '合約識別碼格式錯誤');
   const { continuesMonthlyRent, continuityStart } = await import('../billing/continuity.mjs');
+  const { agreedMoveOutDate } = await import('../billing/rules.mjs');
   return db.runTransaction(async tx => {
     const ref = db.collection('contracts').doc(contractId);
     const snap = await tx.get(ref);
@@ -42,6 +43,7 @@ async function promoteRenewal(db, FieldValue, contractId, { auth, today = todayI
     if (!tenant || tenant.landlordId !== c.landlordId || tenant.contractId !== contractId || tenant.status === 'inactive') {
       invalid('租客與目前合約關聯不一致');
     }
+    if (agreedMoveOutDate(tenant)) return { promoted: false };
     const [roomSnap, contractSnap] = await Promise.all([
       tx.get(db.collection('rooms').where('landlordId', '==', c.landlordId)),
       tx.get(db.collection('contracts').where('landlordId', '==', c.landlordId)),

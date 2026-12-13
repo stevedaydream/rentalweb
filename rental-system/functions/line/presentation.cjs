@@ -36,6 +36,7 @@ function quickReplyFor(role, context) {
     if (role === 'landlord') items.push(context.path.includes('financials') ? message('查到期租約', '到期') : message('查欠費', '欠費'), message('查報修', '報修'));
     else items.push(context.path.includes('bills') && !context.path.includes('meter') ? message('查電費', '電費') : message('查帳單', '帳單'), message('聯繫房東'));
   }
+  if (role !== 'landlord') items.push(message('垃圾車查詢', '垃圾車'));
   return { items: items.map(action => ({ type: 'action', action })) };
 }
 

@@ -1,10 +1,13 @@
 export type PaymentFrequency = 'monthly' | 'quarterly' | 'semiannual' | 'yearly'
 export interface BillingTenant { paymentFrequency?: string; leaseStart?: string; leaseEnd?: string; rent?: number }
+export interface EarlyMoveOut { date: string; contractId: string; leaseStart: string; leaseEnd: string }
 export interface RentBillLike { id?: string; date?: string; description?: string; coverFrom?: string; coverTo?: string; prorated?: unknown }
 export interface Coverage { from: string; to: string }
 export const CYCLE_MONTHS: Readonly<Record<string, number>>
 export function validMonth(value: unknown): boolean
 export function validDate(value: unknown): boolean
+export function validEarlyMoveOutDate(date: string, lease: BillingTenant): boolean
+export function agreedMoveOutDate(lease: BillingTenant & { contractId?: string; earlyMoveOut?: EarlyMoveOut }): string
 export function monthEnd(month: string): string
 export function addMonths(month: string, n: number): string
 export function publicMeterShare(cost: number, roomCount: number): number

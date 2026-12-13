@@ -656,8 +656,37 @@
                       <span class="font-medium">每月 {{ authStore.userProfile?.settings?.paymentDay ?? 5 }} 號</span>
                     </div>
                   </div>
+                  <div v-if="drawerTenant?.contractId && validDate(drawerTenant.leaseStart) && validDate(drawerTenant.leaseEnd)
+                    && drawerTenant.leaseStart < drawerTenant.leaseEnd"
+                    class="border-b border-border-light pb-3 dark:border-border-dark">
+                    <div v-if="!editingEarlyMoveOut" class="flex items-center justify-between gap-3 text-sm">
+                      <span v-if="drawerEarlyMoveOut">協議提前退租日 <strong>{{ drawerEarlyMoveOut }}</strong></span>
+                      <button type="button" class="btn-secondary shrink-0" @click="editEarlyMoveOut">
+                        {{ drawerEarlyMoveOut ? '修改退租日' : '設定提前退租日' }}
+                      </button>
+                    </div>
+                    <form v-else class="space-y-2" @submit.prevent="saveEarlyMoveOut(earlyMoveOutInput)">
+                      <label for="agreed-moveout-date" class="block text-sm font-medium">協議提前退租日</label>
+                      <input id="agreed-moveout-date" v-model="earlyMoveOutInput" type="date" required
+                        :min="drawerTenant.leaseStart" :max="addDays(drawerTenant.leaseEnd, -1)"
+                        :disabled="savingEarlyMoveOut" aria-describedby="agreed-moveout-help"
+                        class="form-input dark:[color-scheme:dark]" />
+                      <p id="agreed-moveout-help" class="text-sm text-text-secondary-light dark:text-text-secondary-dark">
+                        月繳租金計至這一天。已開帳單及非月繳的末期租金請在帳務管理核對，退租當天仍須辦理退租。
+                      </p>
+                      <div class="flex flex-wrap gap-2">
+                        <button type="submit" class="btn-primary disabled:opacity-50" :disabled="savingEarlyMoveOut">
+                          {{ savingEarlyMoveOut ? '處理中…' : '儲存日期' }}
+                        </button>
+                        <button type="button" class="btn-secondary disabled:opacity-50" :disabled="savingEarlyMoveOut"
+                          @click="editingEarlyMoveOut = false">取消</button>
+                        <button v-if="drawerTenant.earlyMoveOut" type="button" class="btn-secondary disabled:opacity-50"
+                          :disabled="savingEarlyMoveOut" @click="saveEarlyMoveOut('')">移除退租日</button>
+                      </div>
+                    </form>
+                  </div>
                   <span
-                    v-if="isExpiringSoon(drawerTenant?.leaseEnd || '')"
+                    v-if="!drawerEarlyMoveOut && isExpiringSoon(drawerTenant?.leaseEnd || '')"
                     class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium"
                     :class="drawerTenant?.pendingRenewal ? 'bg-green-100 text-green-700' : 'bg-orange-100 text-orange-700'"
                   >
@@ -695,7 +724,7 @@
                   </div>
 
                   <!-- 續約 / 不續約操作 -->
-                  <div v-if="drawerTenant?.contractId" class="grid grid-cols-2 gap-2">
+                  <div v-if="drawerTenant?.contractId && !drawerEarlyMoveOut" class="grid grid-cols-2 gap-2">
                     <button @click="openRenewModal(drawerTenant)"
                       class="flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-sm font-bold transition-colors"
                       :class="drawerTenant.renewalStatus === 'confirmed'
@@ -1256,10 +1285,12 @@ import {
   limit,
   deleteField,
   writeBatch,
+  runTransaction,
   arrayUnion,
   increment,
 } from 'firebase/firestore';
 import RentSubsidyFields from '../../components/tenants/RentSubsidyFields.vue';
+import { agreedMoveOutDate, validDate, validEarlyMoveOutDate, type EarlyMoveOut } from '../../utils/meter/billing';
 import RebillRentModal, { type RebillRow } from '../../components/tenants/RebillRentModal.vue';
 import {
   collectedOf, isPartial, outstandingOf, paymentUpdate, paymentEntry, planRebills, type RebillItem, type PaymentEntry,
@@ -1301,6 +1332,7 @@ interface Tenant {
   isHistorical?: boolean;
   uid?: string;
   contractId?: string;
+  earlyMoveOut?: EarlyMoveOut;
   deposits?: DepositItem[];
   paymentFrequency?: 'monthly' | 'quarterly' | 'semiannual' | 'yearly';
   renewalStatus?: 'pending' | 'confirmed' | 'declined' | null;
@@ -1634,6 +1666,7 @@ const saveTenant = async () => {
     delete tenantData.isOnlineUser;
     delete tenantData.id;
     delete tenantData.uid;
+    delete tenantData.earlyMoveOut;
 
     // 1. 處理 Tenants Collection
     if (isEditing.value && form.value.id) {
@@ -2140,6 +2173,56 @@ const openNewTenantModal = () => {
 // --- Drawer State ---
 const showDrawer = ref(false);
 const drawerTenant = ref<Tenant | null>(null);
+const drawerEarlyMoveOut = computed(() => drawerTenant.value ? agreedMoveOutDate(drawerTenant.value) : '');
+const editingEarlyMoveOut = ref(false);
+const earlyMoveOutInput = ref('');
+const savingEarlyMoveOut = ref(false);
+
+const editEarlyMoveOut = () => {
+  earlyMoveOutInput.value = drawerEarlyMoveOut.value;
+  editingEarlyMoveOut.value = true;
+};
+
+const saveEarlyMoveOut = async (date: string) => {
+  const tenant = drawerTenant.value;
+  if (!tenant?.contractId || savingEarlyMoveOut.value) return;
+  savingEarlyMoveOut.value = true;
+  try {
+    const tenantRef = doc(db, 'tenants', tenant.id);
+    const contractId = tenant.contractId;
+    const agreement = await runTransaction(db, async tx => {
+      const current = (await tx.get(tenantRef)).data();
+      if (!current || current.isHistorical || current.landlordId !== authStore.effectiveUid
+        || current.contractId !== contractId || current.leaseStart !== tenant.leaseStart
+        || current.leaseEnd !== tenant.leaseEnd) {
+        throw new Error('租約資料已變更，請重新開啟租客資料');
+      }
+      let earlyMoveOut: EarlyMoveOut | undefined;
+      if (date) {
+        const contract = (await tx.get(doc(db, 'contracts', contractId))).data();
+        if (!contract || contract.status !== 'active' || contract.tenantDocId !== tenant.id
+          || contract.landlordId !== authStore.effectiveUid
+          || contract.startDate !== tenant.leaseStart || contract.endDate !== tenant.leaseEnd) {
+          throw new Error('請先確認租客綁定的有效租約及租期');
+        }
+        if (contract.pendingRenewal) throw new Error('此租約已有排程續約，請先取消續約');
+        if (!validEarlyMoveOutDate(date, tenant)) throw new Error('退租日須在起租日至原到期日前一天之間');
+        earlyMoveOut = { date, contractId, leaseStart: tenant.leaseStart, leaseEnd: tenant.leaseEnd };
+      }
+      tx.update(tenantRef, { earlyMoveOut: earlyMoveOut ?? deleteField(), updatedAt: serverTimestamp() });
+      return earlyMoveOut;
+    });
+    if (drawerTenant.value?.id === tenant.id) {
+      drawerTenant.value.earlyMoveOut = agreement;
+      editingEarlyMoveOut.value = false;
+    }
+    toast.success(date ? '已儲存協議提前退租日' : '已移除協議提前退租日');
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '無法更新提前退租日，請稍後再試');
+  } finally {
+    savingEarlyMoveOut.value = false;
+  }
+};
 // 新到舊；舊資料可能沒有明細
 const creditLogRows = computed(() => [...(drawerTenant.value?.creditLog ?? [])]
   .filter(r => Number.isFinite(Number(r?.amount)) && Number(r.amount) !== 0)
@@ -2169,6 +2252,7 @@ const drawerTabs = [
 
 const openDrawer = (tenant: Tenant) => {
   drawerTenant.value = { ...tenant };
+  editingEarlyMoveOut.value = false;
   drawerTab.value = 'info';
   drawerEditing.value = false;
   showDrawer.value = true;
@@ -2177,6 +2261,7 @@ const openDrawer = (tenant: Tenant) => {
 
 const openDrawerTab = (tenant: Tenant, tab: 'info' | 'bills' | 'deposits') => {
   drawerTenant.value = { ...tenant };
+  editingEarlyMoveOut.value = false;
   drawerTab.value = tab;
   drawerEditing.value = false;
   showDrawer.value = true;
@@ -2266,19 +2351,24 @@ const confirmRenew = async () => {
   try {
     const newRent = Number(renewForm.value.rent) || 0;
     // 排程續約：保留目前租期，新租期存為「下一期」，到期再自動接續
-    await updateDoc(doc(db, 'contracts', tenant.contractId), {
-      status: 'active',
-      pendingRenewal: {
-        startDate: renewForm.value.startDate,
-        endDate: renewForm.value.endDate,
-        rent: newRent,
-      },
-      lastRenewedAt: serverTimestamp(),
-      renewalStatus: deleteField(),
-      renewalNote: deleteField(),
-      renewalRespondedAt: deleteField(),
-      landlordRenewalDecision: deleteField(),
-      updatedAt: serverTimestamp(),
+    const next = { startDate: renewForm.value.startDate, endDate: renewForm.value.endDate, rent: newRent };
+    const contractRef = doc(db, 'contracts', tenant.contractId);
+    await runTransaction(db, async tx => {
+      const current = (await tx.get(doc(db, 'tenants', tenant.id))).data();
+      if (!current || current.isHistorical || current.contractId !== contractRef.id || current.leaseEnd !== tenant.leaseEnd) {
+        throw new Error('租約資料已變更，請重新開啟租客資料');
+      }
+      if (agreedMoveOutDate(current)) throw new Error('請先移除協議提前退租日，再排程續約');
+      tx.update(contractRef, {
+        status: 'active',
+        pendingRenewal: next,
+        lastRenewedAt: serverTimestamp(),
+        renewalStatus: deleteField(),
+        renewalNote: deleteField(),
+        renewalRespondedAt: deleteField(),
+        landlordRenewalDecision: deleteField(),
+        updatedAt: serverTimestamp(),
+      });
     });
     // 通知租客（非致命）
     try {
@@ -2294,7 +2384,7 @@ const confirmRenew = async () => {
     closeDrawer();
     router.push({ name: 'Contract', query: { renew: cid } });
   } catch (e) {
-    toast.error('續約失敗，請稍後再試');
+    toast.error(e instanceof Error ? e.message : '續約失敗，請稍後再試');
   } finally {
     isRenewing.value = false;
   }
