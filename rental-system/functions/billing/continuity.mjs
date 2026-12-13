@@ -1,4 +1,4 @@
-import { validDate } from './rules.mjs'
+import { agreedMoveOutDate, validDate } from './rules.mjs'
 
 export function continuesMonthlyRent(contract, tenant) {
   const next = contract.pendingRenewal
@@ -58,7 +58,7 @@ export function rentChangeRenewal(tenant, contracts, landlordId) {
   const contract = linkedContract(tenant, contracts, landlordId)
   if (!contract || !positiveRent(contract.rent) || tenant.rent !== contract.rent) return null
   const next = contract.pendingRenewal
-  if (next && validDate(next.startDate) && validDate(next.endDate) && next.endDate >= next.startDate
+  if (!agreedMoveOutDate(tenant) && next && validDate(next.startDate) && validDate(next.endDate) && next.endDate >= next.startDate
     && next.startDate === nextDay(contract.endDate) && positiveRent(next.rent) && next.rent !== contract.rent) {
     return { boundary: next.startDate, oldStart: contract.startDate, oldRent: contract.rent,
       newRent: next.rent, newEnd: next.endDate }

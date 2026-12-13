@@ -135,6 +135,51 @@ export const fixture = () => ({
     periodEnd: '2026-09-01', usage: 200, cost: 1000 }],
 })
 
+test('協議提前退租按跨月週期計租，退租日計入，後續停開租金', () => {
+  const input = fixture()
+  input.readings = []
+  const tenant = input.tenants[0]
+  tenant.contractId = 'lease-a'
+  tenant.earlyMoveOut = { date: '2026-10-04', contractId: 'lease-a', leaseStart: tenant.leaseStart, leaseEnd: tenant.leaseEnd }
+  const last = buildPlan(input).plans[0].bills[0]
+  assert.equal(last.prorated.from, '2026-09-12')
+  assert.equal(last.prorated.to, '2026-10-04')
+  assert.equal(last.amount, Math.round(7000 * (19 / 30 + 4 / 31)))
+  assert.equal(tenant.leaseEnd, '2026-12-31')
+  input.bills = [{ ...last, amount: 7000, prorated: undefined, status: 'completed' }]
+  const existing = buildPlan(input)
+  assert.deepEqual(existing.plans, [])
+  assert.match(existing.warnings.join(), /既有租金帳單或已繳紀錄可能與應收期間不同/)
+  input.month = '2026-10'
+  assert.deepEqual(buildPlan(input).plans, [])
+  tenant.contractId = 'another-lease'
+  assert.equal(buildPlan(input).plans[0].bills[0].amount, 7000)
+})
+
+test('提前退租時非月繳的末期不足整期會提醒手動結算', () => {
+  const input = fixture()
+  input.month = '2026-10'
+  input.readings = []
+  const tenant = input.tenants[0]
+  tenant.contractId = 'lease-a'
+  tenant.paymentFrequency = 'quarterly'
+  tenant.earlyMoveOut = { date: '2026-12-20', contractId: 'lease-a', leaseStart: tenant.leaseStart, leaseEnd: tenant.leaseEnd }
+  const plan = buildPlan(input)
+  assert.deepEqual(plan.plans, [])
+  assert.match(plan.warnings.join(), /超過協議退租日 2026-12-20/)
+})
+
+test('已接續調租且同一期提前退租時保留舊租金段，只縮短新租金段', () => {
+  const input = renewalFixture()
+  Object.assign(input.tenants[0], { leaseStart: '2026-10-24', leaseEnd: '2027-10-23', rent: 6000,
+    earlyMoveOut: { date: '2026-10-26', contractId: 'contract-a', leaseStart: '2026-10-24', leaseEnd: '2027-10-23' } })
+  Object.assign(input.contracts[0], { startDate: '2026-10-24', endDate: '2027-10-23', rent: 6000,
+    previousEndDate: '2026-10-23', previousRent: 5500, pendingRenewal: undefined })
+  const bill = buildPlan(input).plans[0].bills[0]
+  assert.equal(bill.prorated.to, '2026-10-26')
+  assert.equal(bill.amount, Math.round((5500 * 12 + 6000 * 3) / 31))
+})
+
 test('rent and electricity use a single credit balance in priority order', () => {
   const plan = buildPlan(fixture()).plans[0]
   assert.equal(plan.creditUsed, 7500)

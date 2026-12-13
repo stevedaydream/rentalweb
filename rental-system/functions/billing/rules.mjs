@@ -3,6 +3,16 @@ export const CYCLE_MONTHS = Object.freeze({ monthly: 1, quarterly: 3, semiannual
 export const validMonth = value => typeof value === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(value)
 export const validDate = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
   && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value
+export const validEarlyMoveOutDate = (date, lease) => validDate(date)
+  && validDate(lease.leaseStart) && validDate(lease.leaseEnd)
+  && lease.leaseStart <= date && date < lease.leaseEnd
+
+export const agreedMoveOutDate = lease => {
+  const agreement = lease.earlyMoveOut
+  return agreement && agreement.contractId === lease.contractId
+    && agreement.leaseStart === lease.leaseStart && agreement.leaseEnd === lease.leaseEnd
+    && validEarlyMoveOutDate(agreement.date, lease) ? agreement.date : ''
+}
 export const monthEnd = month => {
   if (!validMonth(month)) throw new Error('月份格式錯誤')
   const [y, m] = month.split('-').map(Number)

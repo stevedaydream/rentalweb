@@ -70,6 +70,10 @@
               </select>
             </div>
 
+            <p v-if="agreedDate" class="text-sm text-text-secondary-light dark:text-text-secondary-dark">
+              完成退租前，請先在帳務管理確認最後一期租金和收退款差額。
+            </p>
+
             <div v-if="loadingData" class="flex items-center gap-2 text-sm text-text-secondary-light py-2">
               <span class="material-symbols-outlined animate-spin text-[18px]">sync</span>
               載入資料中...
@@ -483,6 +487,7 @@ import { suggestedRatio, effectiveCondition, composeNote } from '../utils/inspec
 import { latestSignedMoveOut, stampPhotoCleanup } from '../services/inspectionService';
 import Signature from './Signature.vue';
 import { loadLandlordSignature, BLANK_PIXEL } from '../utils/signature';
+import { agreedMoveOutDate, type EarlyMoveOut } from '../utils/meter/billing';
 
 interface Tenant {
   id: string;
@@ -493,6 +498,7 @@ interface Tenant {
   leaseEnd?: string;
   rent?: number;
   contractId?: string;
+  earlyMoveOut?: EarlyMoveOut;
   uid?: string;
   moveInInspection?: { inspectedAt?: any; items?: InspectionItem[] };
   /** 預收餘額（溢繳），退租時併入退款 */
@@ -520,8 +526,9 @@ const step = ref(1);
 const lastStep = steps.length;
 
 // ── Step 1 ──
-const moveOutDate = ref(new Date().toISOString().split('T')[0] as string);
-const moveOutReason = ref<'expired' | 'early' | 'other'>('expired');
+const agreedDate = agreedMoveOutDate(props.tenant);
+const moveOutDate = ref(agreedDate || new Date().toISOString().slice(0, 10));
+const moveOutReason = ref<'expired' | 'early' | 'other'>(agreedDate ? 'early' : 'expired');
 const moveOutReasonLabel = computed(() =>
   ({ expired: '到期退租', early: '提前退租', other: '其他' }[moveOutReason.value])
 );

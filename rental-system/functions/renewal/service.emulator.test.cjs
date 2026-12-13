@@ -44,6 +44,16 @@ test('保留當期到期日，未到下一期起日不提前接續', async () =>
   assert.equal((await read(f.id)).contracts.endDate, '2026-08-21');
   assert.equal(todayInTaipei(new Date('2026-09-12T16:00:00Z')), '2026-09-13');
 });
+test('協議提前退租時不接續相衝突的續約，移除日期後恢復接續', async () => {
+  const f = await seed();
+  const tenant = db.doc(`tenants/${f.id}`);
+  const leaseStart = '2025-08-22', leaseEnd = '2026-08-21';
+  await tenant.update({ leaseStart, earlyMoveOut: { contractId: f.id, leaseStart, leaseEnd, date: '2026-08-15' } });
+  assert.equal((await invoke(f)).promoted, false);
+  assert.equal((await read(f.id)).contracts.endDate, leaseEnd);
+  await tenant.update({ earlyMoveOut: FieldValue.delete() });
+  assert.equal((await invoke(f)).promoted, true);
+});
 test('房源寫入失敗時三處全數回滾並保留待續約供重試', async () => {
   const f = await seed();
   const store = { collection: (...a) => db.collection(...a), runTransaction: fn => db.runTransaction(tx => fn({

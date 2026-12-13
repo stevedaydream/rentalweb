@@ -160,6 +160,7 @@ async function mutate(db, request) {
   })
   const ref = db.collection(kind).doc(key)
   const payments = await import('../billing/payments.mjs')
+  const { agreedMoveOutDate } = await import('../billing/rules.mjs')
   return db.runTransaction(async (tx) => {
     const [previous, snap] = await Promise.all([
       tx.get(db.collection('admin_audit').doc(operationId)),
@@ -266,6 +267,7 @@ async function mutate(db, request) {
         if (!before.pendingRenewal) fail('目前沒有排程續約')
         updates = { pendingRenewal: null }
       } else {
+        if (agreedMoveOutDate(tenant.data())) fail('請先移除協議提前退租日，再排程續約')
         const next = request.data.input || {}
         assertLease(next)
         if (next.startDate <= before.endDate) fail('續約起租日需在目前租期結束之後')
